@@ -1,6 +1,13 @@
-# Reviewed false positives only. Each line is one exact finding fingerprint: commit:file:rule:line for the
-# history scan (gitleaks git), file:rule:line for the working-tree scan (gitleaks dir).
-# The value is the SHA-256 digest of frontend/src/tokens.css in a Phase 01 evidence manifest of file digests;
-# the generic-api-key rule fires because the JSON key contains the word "tokens". It is not a credential.
-c552b217812793d19a03a521d06b9a1cdf6aa825:docs/evidence/phase-01-final-checks.json:generic-api-key:199
+# Reviewed exact findings only, one fingerprint per line: commit:file:rule:line for the history scan
+# (gitleaks git, the line is counted inside the diff hunk) and file:rule:line for the working-tree scan
+# (gitleaks dir). Format: the comment block above an entry carries 'Reason: ...' and 'Review: YYYY-MM-DD'.
+# The synthetic canary token is allowed by path and value in .gitleaks.toml, not here.
+
+# Reason: the digest is the SHA-256 of frontend/src/tokens.css in a Phase 01 evidence manifest of file digests; the generic-api-key rule fires because the JSON key contains the word tokens. It is not a credential.
+# Review: 2026-12-15
 docs/evidence/phase-01-final-checks.json:generic-api-key:204
+c552b217812793d19a03a521d06b9a1cdf6aa825:docs/evidence/phase-01-final-checks.json:generic-api-key:199
+
+# Reason: the match is a documentation path or anchor in the README text added by this commit, not a credential.
+# Review: 2026-12-15
+7c45c97007f12e5f49dd9f973fd8b0d98966cc4e:README.md:generic-api-key:14
