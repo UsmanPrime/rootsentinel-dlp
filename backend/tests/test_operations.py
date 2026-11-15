@@ -115,6 +115,9 @@ def test_startup_and_every_tenth_maintenance_run_log_peak_memory(system, monkeyp
                     break
                 time.sleep(0.05)
     messages = [r.getMessage() for r in caplog.records if r.name == "rootsentinel.memory"]
+    # A maintenance loop that an earlier test left running on the same logger can log before this application starts; this
+    # test judges the lines from this application's own startup line on.
+    messages = messages[next(i for i, m in enumerate(messages) if "at startup" in m):]
     assert messages[0] == "peak resident memory (VmHWM) at startup: 4096 KiB (4.0 MiB)"
     assert "peak resident memory (VmHWM) after 10 minutes: 4096 KiB (4.0 MiB)" in messages
     assert "peak resident memory (VmHWM) after 20 minutes: 4096 KiB (4.0 MiB)" in messages
