@@ -57,7 +57,7 @@ def test_batched_results_equal_the_per_layer_matchers_on_every_fixture_and_decod
             extended = profiles.extend(s, data, existing, (FIXED, CDC))
             fixed = rescan_match.fixed_matches(layer, rows)
             assert fixed == existing.matches, data[:40]
-            assert _fixed_profile(fixed, len(layer.fixed)) == extended.profiles[0]
+            assert _fixed_profile(fixed, layer.fixed_count) == extended.profiles[0]
             assert rescan_match.cdc_evidence(layer, rows) == extended.profiles[1]
             assert rescan_match.canary_evidence(layer, rows) == canaries.scan(s, data)
             matched += bool(fixed) or bool(extended.profiles[1].matches)
@@ -164,3 +164,136 @@ def test_small_content_uses_the_same_keys_as_the_profiles_would():
         from app.crypto.cdc import cdc_chunks
         assert keys.cdc == tuple((c.offset, c.length, c.sha256) for c in cdc_chunks(data))
     assert rescan_match.layer_keys(b"z" * 40).fixed[0][2] == sha256(b"z" * 40).hexdigest()
+
+
+# ---------------------------------------------------------------------------------------------- the key length gate
+def layer_results(keys, rows):
+    return (rescan_match.fixed_matches(keys, rows), rescan_match.cdc_evidence(keys, rows), rescan_match.canary_evidence(keys, rows))
+
+
+def test_the_gate_on_and_off_give_identical_results_on_every_fixture_and_decoded_layer(system):
+    _, db, _, _ = system
+    prepare(system)
+    contents = corpus()
+    with db.transaction() as s:
+        lengths = rescan_match.registered_lengths(s)
+        off_keys = [rescan_match.layer_keys(d) for d in contents]
+        on_keys = [rescan_match.layer_keys(d, lengths) for d in contents]
+        off_rows, on_rows = rescan_match.fetch_rows(s, off_keys), rescan_match.fetch_rows(s, on_keys)
+        for data, off, on in zip(contents, off_keys, on_keys):
+            assert layer_results(off, off_rows) == layer_results(on, on_rows), data[:40]
+        # The gate really removes keys: fewer are hashed and sent, and the counts of chunks stay those of the content.
+        assert sum(len(k.fixed) + len(k.cdc) for k in on_keys) < sum(len(k.fixed) + len(k.cdc) for k in off_keys)
+        assert all(a.fixed_count == b.fixed_count and a.cdc_count == b.cdc_count for a, b in zip(on_keys, off_keys))
+
+
+def test_the_registered_length_sets_follow_the_registry_at_once_and_the_visitor_scope(system):
+    from sqlalchemy import update
+    from app.models import Asset
+    _, db, _, _ = system
+    add(system, "plain-asset", b"q" * 3000)
+    with db.transaction() as s:
+        first = rescan_match.registered_lengths(s)
+    assert 3000 in first.exact and 1024 in first.fixed and (3000 - 2048) in first.fixed and first.cdc
+    add(system, "later-asset", b"r" * 777)
+    with db.transaction() as s:
+        second = rescan_match.registered_lengths(s)                     # no cross-scan cache: the new asset counts now
+        assert 777 in second.exact and 777 in second.fixed
+        s.info["synthetic_only"] = True
+        assert rescan_match.registered_lengths(s) == rescan_match.Lengths(frozenset(), frozenset(), frozenset())
+        s.info.pop("synthetic_only")
+        s.execute(update(Asset).where(Asset.label == "later-asset").values(synthetic=True))
+        s.info["synthetic_only"] = True
+        assert rescan_match.registered_lengths(s).exact == frozenset({777})
+
+
+def test_a_segment_of_an_unregistered_total_length_still_matches_a_registered_fixed_and_cdc_chunk(system):
+    import random
+    from app import rescan_eval
+    _, db, _, _ = system
+    rng = random.Random(77)
+    asset_a, asset_b = rng.randbytes(4096), rng.randbytes(6000)
+    add(system, "fixed-source", asset_a)
+    add(system, "cdc-source", asset_b)
+    segment = asset_a[1024:2048] + asset_b                                # one aligned fixed chunk, then a whole other asset
+    with db.transaction() as s:
+        lengths = rescan_match.registered_lengths(s)
+        assert len(segment) not in lengths.exact and len(segment) not in lengths.fixed
+        keys = rescan_match.layer_keys(segment, lengths)
+        assert keys.sha256 is None                                         # the exact key is gated out ...
+        rows = rescan_match.fetch_rows(s, [keys])
+        fixed, content, canary = layer_results(keys, rows)
+        assert any(not m.exact and m.matched_bytes >= 1024 for m in fixed)  # ... and the fixed chunk still matches
+        assert any(m.matched_bytes > 0 for m in content.matches)          # and so does a content-defined chunk
+        off = rescan_match.layer_keys(segment)
+        assert layer_results(off, rescan_match.fetch_rows(s, [off])) == (fixed, content, canary)
+        found = rescan_eval.rescan_upload(s, base64.b64encode(segment), 1)   # and through the whole decode path
+        assert found.layers and rescan_eval.rescan_upload(s, base64.b64encode(segment), 1, gate=False) == found
+
+
+SEED, CASES = 20261115, 240
+
+
+def test_gate_on_and_off_agree_on_240_seeded_random_registries_and_encoded_segments(system):
+    """Fixed seed, 240 cases. Each case registers a random set of assets (sizes from a few bytes to several chunks), then
+    scans a random encoded upload built from random bytes and from slices of those assets at aligned and unaligned
+    positions, with junk, glue, wrapping, double encoding and the synthetic canary. The whole decode path runs with the
+    gate on and with it off; the results must be equal, and also equal to the per-layer matchers on every layer."""
+    import random
+    from sqlalchemy import update
+    from app import rescan_eval
+    from app.models import Asset
+    _, db, _, _ = system
+    add_canary(system)
+    rng = random.Random(SEED)
+    matched_cases = layered = 0
+    for case in range(CASES):
+        with db.transaction() as s:
+            s.execute(update(Asset).values(retired=True))
+        sizes = [rng.choice([rng.randint(1, 60), rng.randint(500, 1100), rng.randint(1100, 3300), rng.randint(3300, 9000)])
+                 for _ in range(rng.randint(1, 4))]
+        assets = [rng.randbytes(size) if rng.random() < 0.7 else (rng.randbytes(40) * (size // 40 + 1))[:size] for size in sizes]
+        for number, data in enumerate(assets):
+            add(system, f"case-{case}-{number}", data)
+        parts = []
+        for _ in range(rng.randint(1, 4)):
+            kind = rng.random()
+            source = rng.choice(assets)
+            if kind < 0.3:
+                start = rng.choice([0, 1024, 2048]) if len(source) > 1024 else 0
+                piece = source[start:start + rng.choice([512, 1024, 2048, len(source)])]
+            elif kind < 0.6:
+                start = rng.randint(0, max(0, len(source) - 1))
+                piece = source[start:start + rng.randint(1, 4000)]
+            elif kind < 0.7:
+                piece = canaries.synthetic_decoy()
+            else:
+                piece = rng.randbytes(rng.randint(24, 1500))
+            piece = (rng.randbytes(rng.randint(1, 40)) if rng.random() < 0.4 else b"") + piece + rng.randbytes(rng.randint(0, 40))
+            text = base64.b64encode(piece)
+            roll = rng.random()
+            if roll < 0.15:
+                text = base64.b64encode(text)
+            elif roll < 0.3:
+                text = b"x" * rng.randint(1, 3) + text
+            elif roll < 0.4:
+                text = base64.encodebytes(piece)
+            parts.append(text)
+        upload = rng.choice([b"\n", b" ", b", "]).join(parts)
+        with db.transaction() as s:
+            on = rescan_eval.rescan_upload(s, upload, 1)
+            off = rescan_eval.rescan_upload(s, upload, 1, gate=False)
+            assert on == off, (case, len(upload))
+            layered += bool(on.layers)
+            lengths = rescan_match.registered_lengths(s)
+            for segment in rescan.decode_layers(upload):
+                keys = rescan_match.layer_keys(segment.data, lengths)
+                rows = rescan_match.fetch_rows(s, [keys])
+                existing = detection.detect(s, fingerprint_bytes(segment.data), 0)
+                extended = profiles.extend(s, segment.data, existing, (FIXED, CDC))
+                assert rescan_match.fixed_matches(keys, rows) == existing.matches
+                assert rescan_match.cdc_evidence(keys, rows) == extended.profiles[1]
+                assert rescan_match.canary_evidence(keys, rows) == canaries.scan(s, segment.data)
+                matched_cases += bool(existing.matches or extended.profiles[1].matches)
+    assert SEED == 20261115 and CASES >= 200
+    assert layered > 60 and matched_cases > 40          # the comparison is not trivially empty

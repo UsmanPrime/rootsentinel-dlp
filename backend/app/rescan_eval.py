@@ -24,7 +24,7 @@ from typing import NamedTuple
 from . import rescan
 from .canaries import CANARY_ID, token_hash
 from .profiles import CDC_ID, FIXED_ID, merged
-from .rescan_match import cdc_evidence, canary_evidence, fetch_rows, fixed_matches, layer_keys
+from .rescan_match import cdc_evidence, canary_evidence, fetch_rows, fixed_matches, layer_keys, registered_lengths
 from .schemas import (Coverage, DetectionView, EncodingInfo, ManifestView, MatchView, ProfileEvidence, ProfileMatch)
 
 MAX_DECODED_ENTRIES = 64
@@ -102,24 +102,37 @@ def _fixed_profile(matches: list[MatchView], chunks: int) -> ProfileEvidence:
                      coverage=m.coverage, intervals=merged(m.intervals)) for m in matches])
 
 
-def rescan_upload(s, data: bytes, revision: int, *, budget: int | None = None) -> RescanResult:
-    """Decode ``data``, match every decoded layer in a constant number of queries and combine per depth."""
+def rescan_upload(s, data: bytes, revision: int, *, budget: int | None = None, gate: bool = True) -> RescanResult:
+    """Decode ``data``, match every decoded layer in a constant number of queries and combine per depth. ``gate`` is the
+    key length gate (see rescan_match); with it off every key is built and sent, which gives the same result."""
     try:
         segments = rescan.decode_layers(data, budget=budget)
     except rescan.RescanLimitExceeded:
         return LIMIT
     if not segments:
         return EMPTY
+    lengths = registered_lengths(s) if gate else None
+    parents = {segment.parent for segment in segments if segment.parent is not None}
     instances: list[Instance] = []
     keys_of: dict = {}
+    by_content: dict = {}
     for segment in segments:
-        digest = sha256(segment.data).hexdigest()
-        known = keys_of.get(digest)
+        known = by_content.get(segment.data)
         if known is None:
-            keys_of[digest] = layer_keys(segment.data)
+            keys = layer_keys(segment.data, lengths)
+            known = by_content[segment.data] = (sha256(segment.data).hexdigest() if keys.live else None, keys)
+            if known[0] is not None:
+                keys_of.setdefault(known[0], keys)
+        digest = known[0]
+        if digest is None:
+            if segment.index not in parents:
+                continue                 # nothing here can match and nothing was found inside it: no instance needed
+            digest = "-"                 # a segment that cannot match itself but holds segments that may
         instances.append(Instance(segment.index, segment.parent, segment.run, segment.span, segment.variant, segment.shift,
                                   segment.depth, len(segment.data), digest))
-    del segments
+    del segments, by_content
+    if not keys_of:
+        return EMPTY
     rows = fetch_rows(s, list(keys_of.values()))
     layers: dict[str, tuple[DetectionView, dict]] = {}
     for digest, keys in keys_of.items():
@@ -128,8 +141,8 @@ def rescan_upload(s, data: bytes, revision: int, *, budget: int | None = None) -
         fixed, content, canary = fixed_matches(keys, rows), cdc_evidence(keys, rows), canary_evidence(keys, rows)
         if not (fixed or content.matches or canary.matches):
             continue
-        evidence = [_fixed_profile(fixed, len(keys.fixed)), content, canary]
-        view = DetectionView(manifest=_manifest(keys.size, digest, len(keys.fixed)), registry_revision=revision,
+        evidence = [_fixed_profile(fixed, keys.fixed_count), content, canary]
+        view = DetectionView(manifest=_manifest(keys.size, digest, keys.fixed_count), registry_revision=revision,
                              matches=fixed, profiles=evidence)
         layers[digest] = (view, {e.profile_id: {m.version_id: (m.asset_id, m.matched_bytes, m.matched_chunks) for m in e.matches}
                                  for e in evidence})
@@ -157,7 +170,7 @@ def rescan_upload(s, data: bytes, revision: int, *, budget: int | None = None) -
 
 
 def _hit(keys, rows) -> bool:
-    return (keys.sha256 in rows.exact or any(c[2] in rows.fixed for c in keys.fixed) or any(c[2] in rows.cdc for c in keys.cdc)
+    return (bool(keys.sha256) and keys.sha256 in rows.exact or any(c[2] in rows.fixed for c in keys.fixed) or any(c[2] in rows.cdc for c in keys.cdc)
             or any(canary_hash in rows.canary for canary_hash in _hashes(keys)))
 
 
