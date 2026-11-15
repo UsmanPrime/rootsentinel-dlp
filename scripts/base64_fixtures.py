@@ -54,8 +54,36 @@ def wrapped(raw: bytes, width: int, newline: bytes) -> bytes:
     return newline.join(text[i:i + width] for i in range(0, len(text), width)) + newline
 
 
+def php_style(text: bytes) -> bytes:
+    """PHP json_encode default: the slash is escaped."""
+    return text.replace(b"/", b"\\/")
+
+
+def dotnet_style(text: bytes) -> bytes:
+    """System.Text.Json: plus, slash and equals sign are escaped as \\uXXXX."""
+    return text.replace(b"+", b"\\u002B").replace(b"/", b"\\u002F").replace(b"=", b"\\u003D")
+
+
+def pem_in_json(raw: bytes) -> bytes:
+    """A PEM block inside a JSON string: lines joined by the two characters backslash and n."""
+    text = base64.b64encode(raw)
+    width = 64 if len(text) > 200 else 20
+    lines = b"\\n".join(text[i:i + width] for i in range(0, len(text), width))
+    return b'{"pem":"-----BEGIN CERTIFICATE-----\\n' + lines + b'\\n-----END CERTIFICATE-----\\n"}'
+
+
+def glued_unpadded(raw: bytes, glue: int) -> bytes:
+    """`glue` characters in front of the unpadded text and up to three filler characters after it, so the whole run is
+    a multiple of four characters long: strict decoding succeeds, at the wrong alignment."""
+    text = base64.b64encode(raw).rstrip(b"=")
+    return b"xyz"[:glue] + text + b"Q" * ((-(glue + len(text))) % 4)
+
+
 def encodings(raw: bytes) -> dict[str, bytes]:
     standard = base64.b64encode(raw)
+    # The plain fixtures never contain "+" or "/" (see URL_TRAILER), so the escaped variants carry the same trailer:
+    # the protected content stays aligned in front of it and the file is a threshold match, not an exact one.
+    with_trailer = base64.b64encode(raw + URL_TRAILER * 2)
     return {
         "standard": standard,
         "urlsafe": base64.urlsafe_b64encode(raw + URL_TRAILER),
@@ -67,6 +95,12 @@ def encodings(raw: bytes) -> dict[str, bytes]:
         "glued1": b"x" + standard,
         "glued2": b"xy" + standard,
         "glued3": b"xyz" + standard,
+        "php": b'{"name":"export.bin","content":"' + php_style(with_trailer) + b'"}',
+        "dotnet": b'{"name":"export.bin","content":"' + dotnet_style(with_trailer) + b'"}',
+        "pem_json": pem_in_json(raw),
+        "uglued1": glued_unpadded(raw, 1),
+        "uglued2": glued_unpadded(raw, 2),
+        "uglued3": glued_unpadded(raw, 3),
     }
 
 
@@ -76,7 +110,16 @@ def benign_controls() -> dict[str, bytes]:
     alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     text = bytes(alphabet[b % 64] for b in noise)
     spaced = b" ".join(text[i:i + 40] for i in range(0, len(text), 40))
+    urls = [{"url": "https://cdn.example.invalid/assets/images/products/catalog/2024/summer/collection/item-%d.png" % i,
+             "path": "C:\\Users\\public\\Documents\\Reports\\2024\\Q3\\summary-%d.docx" % i,
+             "id": sha256(b"rs-base64 benign url %d" % i).hexdigest()[:24]} for i in range(30)]
+    escaped_json = json.dumps(urls, indent=1).replace("/", "\\/").encode("ascii")   # PHP style: slashes escaped, backslashes doubled
+    scripts = b"".join(
+        b'var a%d="\\u00e9\\u00e8\\u00ea\\u00eb\\u00f1\\u00fc",b%d=function(){return"https:\\u002f\\u002fexample.invalid\\u002fv1\\u002fitems\\u003fid\\u003d%d"};' % (i, i, i)
+        for i in range(40))
     return {
+        "benign_json_escaped_urls": escaped_json,
+        "benign_js_unicode_escapes": scripts,
         "benign_random_b64": base64.b64encode(counter_stream(b"rs-base64 random bytes", 4096)),
         "benign_png_b64": b'<img src="data:image/png;base64,' + base64.b64encode(small_png()) + b'">',
         "benign_hex_digests": digests,

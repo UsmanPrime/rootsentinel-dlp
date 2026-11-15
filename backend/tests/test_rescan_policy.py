@@ -39,14 +39,33 @@ def outcome(result):
 
 
 # ---------------------------------------------------------------------------------------------- the gap and its closure
+def source_bytes(source):
+    return PLAIN[source] if source in PLAIN else (base64_fixtures.synthetic_decoy() if source == "canary_decoy"
+                                                  else base64_fixtures.SYNTHETIC_TOKEN.encode())
+
+
 def expected_text(name):
+    """The bytes of the upload that the first decoded entry's encoded_span must cover (escapes and literal breaks included)."""
     source, variant = name.split(".")
-    raw = PLAIN[source] if source in PLAIN else (base64_fixtures.synthetic_decoy() if source == "canary_decoy"
-                                                 else base64_fixtures.SYNTHETIC_TOKEN.encode())
+    raw = source_bytes(source)
     standard = b64(raw)
+    trailer = b64(raw + base64_fixtures.URL_TRAILER * 2)
+    text = standard
+    pem_lines = [text[i:i + (64 if len(text) > 200 else 20)] for i in range(0, len(text), 64 if len(text) > 200 else 20)]
     return {"standard": standard, "urlsafe": base64.urlsafe_b64encode(raw + base64_fixtures.URL_TRAILER),
             "mime76_crlf": standard, "mime76_lf": standard, "data_uri": standard, "json_string": standard,
-            "double": b64(standard), "glued1": b"x" + standard, "glued2": b"xy" + standard, "glued3": b"xyz" + standard}[variant]
+            "double": b64(standard), "glued1": b"x" + standard, "glued2": b"xy" + standard, "glued3": b"xyz" + standard,
+            "php": base64_fixtures.php_style(trailer), "dotnet": base64_fixtures.dotnet_style(trailer),
+            "pem_json": b"\\n".join(pem_lines),
+            "uglued1": base64_fixtures.glued_unpadded(raw, 1), "uglued2": base64_fixtures.glued_unpadded(raw, 2),
+            "uglued3": base64_fixtures.glued_unpadded(raw, 3)}[variant]
+
+
+# The variants whose decoded bytes are not exactly the protected file: a binary trailer after it, or (unpadded glue) up to
+# two bytes of filler decoded after it. The first group is always a threshold match; the second is exact only if no filler byte
+# was decoded.
+THRESHOLD_VARIANTS = {"urlsafe", "php", "dotnet"}
+SHIFTED = {"glued1": 1, "glued2": 2, "glued3": 3, "uglued1": 1, "uglued2": 2, "uglued3": 3}
 
 
 def test_every_encoded_variant_is_allowed_by_v3_and_blocked_by_v4_with_the_right_reason_and_span(system):
@@ -75,19 +94,26 @@ def test_every_encoded_variant_is_allowed_by_v3_and_blocked_by_v4_with_the_right
             report[name] = {"decoded": first.encoding.decoded_length, "matched": 31, "reason": result.decision.reason}
             continue
         # protected files: exact for the plain encodings, a threshold match for the URL-safe one (it has a binary trailer)
-        expected = "BLOCK_THRESHOLD_MET" if info["variant"] == "urlsafe" else "EXACT_PROTECTED_FILE"
+        if info["variant"] in THRESHOLD_VARIANTS:
+            expected = "BLOCK_THRESHOLD_MET"
+        elif info["variant"].startswith("uglued"):
+            # exact when no filler byte was decoded after the file
+            expected = "EXACT_PROTECTED_FILE" if first.encoding.decoded_length == len(source_bytes(info["source"])) else "BLOCK_THRESHOLD_MET"
+            assert 0 <= first.encoding.decoded_length - len(source_bytes(info["source"])) <= 2, name
+        else:
+            expected = "EXACT_PROTECTED_FILE"
         assert result.decision.reason == expected, name
         fixed = next(e for e in segments if e.profile_id == FIXED)
         best = max(m.matched_bytes for m in fixed.matches)
         assert best >= 1024 and first.encoding.decoded_length >= best, name        # above the default threshold
         assert first.encoding.depth == (2 if info["variant"] == "double" else 1)
         assert first.encoding.variant == ("url-safe" if info["variant"] == "urlsafe" else "standard")
-        assert first.encoding.shift == (int(info["variant"][-1]) if info["variant"].startswith("glued") else 0)
+        assert first.encoding.shift == SHIFTED.get(info["variant"], 0), name
         assert first.encoding.occurrences == 1 and first.encoding.aggregate is False
         content = next((e for e in segments if e.profile_id == CDC), None)
         report[name] = {"decoded": first.encoding.decoded_length, "matched_fixed": best, "matched_cdc": max(
             (m.matched_bytes for m in content.matches), default=0) if content else 0, "reason": result.decision.reason}
-    assert len(report) == 70
+    assert len(report) == 7 * 16
     path = os.environ.get("ROOTSENTINEL_T3_REPORT")
     if path:
         Path(path).write_text(json.dumps(report, indent=1, sort_keys=True), encoding="utf-8")
@@ -334,7 +360,7 @@ def test_exceeding_the_decoder_bound_blocks_with_its_own_reason_and_never_allows
 
 
 def test_the_real_budget_is_far_above_honest_content():
-    assert rescan.budget_for(10 * 1024 * 1024) == 4 * 10 * 1024 * 1024 + (1 << 20)
+    assert rescan.budget_for(2 * 1024 * 1024) == 6 * 2 * 1024 * 1024 + (1 << 20)
     data = b64(os.urandom(200000))
     assert sum(len(s.data) for s in rescan.decode_layers(b"xy" + data)) < rescan.budget_for(len(data))
 
