@@ -228,6 +228,30 @@ for 3 segments and for 100,000. SQLite limits bound variables, so there the keys
 keeps the unchanged per-layer path. `backend/tests/test_rescan_match.py` compares the in-memory result with the per-layer
 matchers on every fixture and every decoded layer.
 
+### The length gate
+
+An upload can hold tens of thousands of decoded segments, most of them a few dozen bytes. Hashing and looking up every
+key of every segment is the cost that matters, so a key is built only if the registry holds something of that length.
+Equal SHA-256 implies equal length, so a key whose length is not registered cannot match. The gate is applied per key,
+never per segment, because a segment of an unregistered total length can still contain a registered chunk:
+
+| Key | Built only if its length is in |
+|---|---|
+| Exact match (whole decoded content) | the registered exact file sizes |
+| Each fixed chunk (a full 1,024 byte chunk or the tail) | the registered fixed chunk lengths |
+| Each content-defined chunk | the registered content-defined chunk lengths |
+
+The canary check is not gated: it looks for `RSC1-` in the bytes of every segment. The three length sets come from one
+small set of `DISTINCT` queries per scan, under the same scope filters as the matching (a visitor sees the synthetic assets
+only). They are not cached between scans, so an asset registered a moment ago counts at once. A segment with no key that
+passes and no canary candidate cannot match and is dropped; a segment that holds other segments is kept for them. The
+results with the gate on and off are equal: `test_the_gate_on_and_off_give_identical_results_on_every_fixture_and_decoded_layer`,
+`test_a_segment_of_an_unregistered_total_length_still_matches_a_registered_fixed_and_cdc_chunk` and a seeded randomized
+comparison of 240 random registries and encoded uploads (`test_gate_on_and_off_agree_on_240_seeded_random_registries_and_encoded_segments`).
+
+The gate helps most when the registry is small. A registry that holds chunks of many different lengths lets more keys
+through, up to every key when it holds the length of the segments (see the scan time measurements below).
+
 ### How thresholds are evaluated across layers
 
 Each layer is judged on its own: the upload, and every single decoded segment, by the `rs-policy-v3` rules. Matched bytes
@@ -322,6 +346,69 @@ limits. Peak resident memory of the server after these scans was 148 MiB.
 The numbers are from one development machine and say nothing about another host or about network
 latency to a remote database. `scripts/benchmark_cdc.py` repeats the measurement against any running
 gateway.
+
+### Scan time under rs-policy-v4
+
+Measured with `scripts/benchmark_cdc.py --encoded` (median of 7 scans, one request each: upload, fingerprints, the
+decode layer, lookups, decision, persistence), on a disposable local gateway, one backend after the other on the same
+idle machine. "Before" is `rs-policy-v3`, "after" is `rs-policy-v4`, "before again" repeats v3 to show the spread of the
+run. The inputs are synthetic: `base64_full` is one MIME wrapped run of about 1 MiB, `base64_noise` is base64 alphabet
+noise cut into 35 character runs (29,127 runs with four alignment variants each, 116,508 decoded segments of about 26
+bytes, the worst case per byte for the decoder), and `pieces_1500` is 1,500 distinct encoded pieces.
+
+PostgreSQL 17 in a container, registry of the two seed assets (the hosted demo's registry):
+
+| Input | Before (v3) | After (v4) | Before again (v3) |
+|---|---|---|---|
+| 64 KiB, unrelated | 0.026 s | 0.040 s | 0.026 s |
+| 1 MiB, unrelated | 0.628 s | 0.670 s | 0.618 s |
+| 1 MiB, fully base64 | 0.632 s | 1.000 s | 0.643 s |
+| 1 MiB, base64 alphabet noise | 0.626 s | 2.226 s | 0.643 s |
+| 1 MiB, 1,500 encoded pieces (source sample slices, 7 match) | 0.586 s | 0.713 s | 0.594 s |
+
+The same on PostgreSQL 17 with a registry of 1,702 assets (1,500 of 100 to 690 bytes, 200 of 1 to 60 KiB), where
+`pieces_1500` are the 1,500 small assets, each encoded whole, so every piece is a distinct exact match:
+
+| Input | Before (v3) | After (v4) | Before again (v3) |
+|---|---|---|---|
+| 1 MiB, unrelated | 0.666 s | 0.779 s | 1.055 s |
+| 1 MiB, fully base64 | 0.440 s | 1.088 s | 0.897 s |
+| 1 MiB, base64 alphabet noise | 0.439 s | 3.287 s | 0.899 s |
+| 1 MiB, 1,500 encoded pieces, all matching | 0.637 s | 1.603 s | 0.732 s |
+
+SQLite gave the same picture (1 MiB noise: 2.04 s with the seed registry and 4.03 s with the large one; 1,500 matching
+pieces: 1.54 s). The spread between the two v3 runs is up to about 0.4 s on this machine.
+
+Live estimate. The hosted demo ran 1 MiB of unrelated bytes under `rs-policy-v2` in 1.66 s at 0.15 CPU. The same input took
+0.668 s (seed registry) and 0.762 s (large registry) in the PostgreSQL setup above, so the estimates scale by 2.49 and
+2.18:
+
+| Input, 1 MiB | Seed registry | Large registry |
+|---|---|---|
+| unrelated | 1.7 s | 1.7 s |
+| fully base64 | 2.5 s | 2.4 s |
+| base64 alphabet noise, the worst case | 5.5 s | 7.2 s |
+| 1,500 encoded pieces | 1.8 s | 3.5 s |
+
+The visitor upload limit is 64 KiB, which bounds a visitor's worst case at about a sixteenth of these figures. The hosted
+demo's own upload limit is 1 MiB. A scan holds the registry lock for its whole duration, as chunking always has.
+
+How the noise worst case grows with the registry (in process on the same PostgreSQL, median of 3, decode layer only; the
+length sets are the numbers of distinct registered exact sizes, fixed chunk lengths and content-defined chunk lengths):
+
+| Registry | Exact | Fixed | Content-defined | Noise rescan |
+|---|---|---|---|---|
+| 2 seed assets | 2 | 3 | 5 | 0.63 s |
+| plus 50 assets of 1 to 60 KiB | 52 | 51 | 616 | 2.12 s |
+| plus 200 such assets | 202 | 179 | 1,609 | 4.18 s |
+| 1,702 assets | 739 | 631 | 1,999 | 4.21 s |
+| 1,702 assets and four of 24 to 27 bytes | 743 | 634 | 2,002 | 8.14 s |
+
+The gate stops helping once the registry holds the length of the segments. The noise segments here are 24 to 26 bytes, so
+a registry that holds an asset of one of those sizes lets every segment through, and the cost returns toward the
+ungated level (the last row). A deployment whose registry is large and whose hosting is as small as the demo's should
+lower the upload limit, or stay on `rs-policy-v3`. The live registry is the two seed assets, and the worst case there is
+the 5.5 s estimate above.
 
 ## Testable limitations
 

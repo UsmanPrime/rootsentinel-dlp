@@ -41,22 +41,38 @@ def inputs(size: int) -> dict[str, bytes]:
     return {"unrelated": stream(size), "shifted_copy": copy + stream(size - len(copy))}
 
 
-def encoded_inputs() -> dict[str, bytes]:
+def registry_assets(small: int = 1500, large: int = 200, seed: int = 4242, tiny=()) -> list[tuple[str, bytes]]:
+    """A deterministic synthetic registry for a local benchmark gateway: `small` assets of 100 to 690 bytes (one chunk each) and
+    `large` assets of 1 to 60 KiB, all random bytes. `tiny` adds assets of those exact sizes. Register them with an
+    administrator account of a throwaway database; nothing here is real data."""
+    import random
+    rng = random.Random(seed)
+    out = [(f"bench-small-{i}", rng.randbytes(rng.randint(100, 690))) for i in range(small)]
+    out += [(f"bench-large-{i}", rng.randbytes(rng.randint(1024, 60000))) for i in range(large)]
+    return out + [(f"bench-tiny-{n}", rng.randbytes(n)) for n in tiny]
+
+
+def encoded_inputs(registry_pieces: bool = False) -> dict[str, bytes]:
     """Inputs of about 1 MiB for the base64 layer of rs-policy-v4, all synthetic and deterministic:
 
     base64_full     one MIME wrapped base64 run covering the whole file (decoded and matched as a single layer)
     base64_noise    base64-alphabet noise cut into runs of 35 characters, the most decodable runs per byte (four
                     alignment variants each); none decodes to anything that matches
     pieces_1500     1,500 distinct 400-byte slices of the synthetic source sample, each encoded on its own, and the
-                    seven fixed blocks of that sample (which do match), padded with unrelated text"""
+                    seven fixed blocks of that sample (which do match), padded with unrelated text. With registry_pieces the
+                    pieces are instead the 1,500 small assets of registry_assets(), each encoded whole, so every piece
+                    matches a registered asset exactly (the gateway must hold that registry)"""
     size = 1048576
     full = base64.encodebytes(stream(57 * 13617))
     alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     noise = bytes(alphabet[b % 64] for b in stream(size))
     runs = b" ".join(noise[i:i + 35] for i in range(0, size, 35))[:size]
     source = source_sample()
-    pieces = [base64.b64encode(source[offset:offset + 400]) for offset in range(0, 1500)]
-    pieces += [base64.b64encode(source[i:i + 1024]) for i in range(0, len(source), 1024)]
+    if registry_pieces:
+        pieces = [base64.b64encode(data) for label, data in registry_assets(large=0) if label.startswith("bench-small-")]
+    else:
+        pieces = [base64.b64encode(source[offset:offset + 400]) for offset in range(0, 1500)]
+        pieces += [base64.b64encode(source[i:i + 1024]) for i in range(0, len(source), 1024)]
     joined = b"\n".join(pieces) + b"\n"
     filler = size - len(joined)
     return {"base64_full": full, "base64_noise": runs, "pieces_1500": joined + (b"unrelated text. " * (filler // 16 + 1))[:filler]}
@@ -72,6 +88,7 @@ def main(argv=None) -> int:
     parser.add_argument("--gate-bytes", type=int, default=65536, help="inputs up to this size must stay under --gate-seconds")
     parser.add_argument("--gate-seconds", type=float, default=3.0)
     parser.add_argument("--encoded", action="store_true", help="also time the 1 MiB base64 inputs of rs-policy-v4")
+    parser.add_argument("--registry-pieces", action="store_true", help="with --encoded: pieces_1500 are the small assets of registry_assets()")
     parser.add_argument("--out", type=Path, help="write the JSON result here (outside the repository)")
     args = parser.parse_args(argv)
     gateway = Gateway(args.base_url, args.origin or args.base_url)
@@ -87,7 +104,7 @@ def main(argv=None) -> int:
     worst_gated = 0.0
     cases = [(size, name, data) for size in SIZES for name, data in inputs(size).items()]
     if args.encoded:
-        cases += [(len(data), name, data) for name, data in encoded_inputs().items()]
+        cases += [(len(data), name, data) for name, data in encoded_inputs(args.registry_pieces).items()]
     for size, name, data in cases:
         times, last = [], None
         for _ in range(args.runs):
