@@ -79,6 +79,21 @@ export function sourceSample(): string {
   return lines.join("");
 }
 
+/**
+ * The synthetic canary sample: the same bytes as `app.canaries.synthetic_decoy()` and fixtures/canary/
+ * synthetic-canary-v1.txt. The token is public test data, registered on the server as the synthetic canary that
+ * visitor scans match. A test pins the SHA-256 of these bytes, as for the source sample.
+ */
+export const SYNTHETIC_CANARY_TOKEN = "RSC1-JI5F6XUJIFQDG4KSGQCXWEFMIY";
+export function canarySample(): string {
+  return (
+    "SYNTHETIC RootSentinel canary sample. Not a real document.\n" +
+    "Vendor reconciliation worksheet, internal use only (synthetic).\n" +
+    `Reference: ${SYNTHETIC_CANARY_TOKEN}\n` +
+    "End of the synthetic canary sample.\n"
+  );
+}
+
 /** Synthetic byte fixtures only; all fingerprints and decisions come from the server. */
 export function fixture(name: string): Uint8Array<ArrayBuffer> {
   const encoder = new TextEncoder();
@@ -91,6 +106,7 @@ export function fixture(name: string): Uint8Array<ArrayBuffer> {
   const header = source.indexOf("\n\n") + 1;
   const fixtures: Record<string, string> = {
     source,
+    canary: canarySample(),
     source_shifted: "!" + source,
     source_inserted:
       source.slice(0, header) + "# inserted line\n" + source.slice(header),

@@ -13,11 +13,13 @@ import { CoverageBar } from "./CoverageBar";
 
 export const FIXED_PROFILE = "rs-fixed-sha256-v1";
 export const CDC_PROFILE = "rs-cdc-gear-v1";
+export const CANARY_PROFILE = "rs-canary-v1";
 
 /** What a profile's units are called in the interface. */
 export const PROFILE_NAMES: Record<string, { name: string; unit: string }> = {
   [FIXED_PROFILE]: { name: "Fixed 1 KiB blocks", unit: "blocks" },
   [CDC_PROFILE]: { name: "Content-defined chunks", unit: "chunks" },
+  [CANARY_PROFILE]: { name: "Canary tokens", unit: "tokens" },
 };
 
 /** Distinct outbound chunk positions that matched a protected block. */
@@ -55,6 +57,14 @@ export function profileEvidence(scan: ScanView): ProfileEvidence[] {
   ];
 }
 
+/** The registered canaries found in the content: the canary id, how many times, and the byte offsets (first ones). */
+export function canaryMatches(scan: ScanView) {
+  return (
+    (scan.detection.profiles ?? []).find((p) => p.profile_id === CANARY_PROFILE)
+      ?.matches ?? []
+  );
+}
+
 export type ProfileRow = {
   profile_id: string;
   matched_bytes: number;
@@ -76,7 +86,10 @@ export type AssetEvidence = {
  * for the version). Sorted by the largest matched byte count of any profile.
  */
 export function assetEvidence(scan: ScanView): AssetEvidence[] {
-  const evidence = profileEvidence(scan);
+  // Canary matches name registered canaries, not protected asset versions, so they are shown separately.
+  const evidence = profileEvidence(scan).filter(
+    (profile) => profile.profile_id !== CANARY_PROFILE,
+  );
   const versions = new Map<string, AssetEvidence>();
   for (const profile of evidence)
     for (const match of profile.matches)
@@ -128,6 +141,8 @@ export function comparison(
 ): string {
   const entries = assetEvidence(scan);
   const reason = scan.decision.reason;
+  if (reason === "CANARY_TOKEN_MATCHED")
+    return "A registered canary token was found, so thresholds do not apply.";
   if (reason === "EXACT_PROTECTED_FILE")
     return "Exact matches block regardless of the thresholds.";
   if (!entries.length) return "No protected block or chunk matched this file.";
@@ -151,6 +166,8 @@ export function comparison(
 }
 
 const RULES: Record<string, string> = {
+  CANARY_TOKEN_MATCHED:
+    "Canary token found: the content contains a registered canary token. That is a confirmed leak signal, so it is always blocked, whatever the thresholds.",
   EXACT_PROTECTED_FILE:
     "Exact protected file: the whole file equals registered protected bytes, so it is always blocked.",
   BLOCK_THRESHOLD_MET:
@@ -205,6 +222,19 @@ export function VerdictExplanation({
         <strong>{scan.decision.outcome}</strong>{" "}
         {RULES[reason] ?? `Recorded reason: ${reason.replaceAll("_", " ")}.`}
       </p>
+      {canaryMatches(scan).length > 0 && (
+        <p className="help-text">
+          Canary evidence holds the canary record and where it was found, never
+          the token:{" "}
+          {canaryMatches(scan)
+            .map(
+              (match) =>
+                `canary ${short(match.asset_id)} found ${match.matched_chunks} time${match.matched_chunks === 1 ? "" : "s"}`,
+            )
+            .join("; ")}
+          .
+        </p>
+      )}
       <dl className="why-facts">
         <div>
           <dt>Policy</dt>

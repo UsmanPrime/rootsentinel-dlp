@@ -22,6 +22,7 @@ import {
   Activity,
   ArrowRight,
   BookOpen,
+  Bird,
   Boxes,
   ChevronRight,
   CircleHelp,
@@ -56,6 +57,7 @@ const Integrity = lazy(() => import("./features/integrity/Integrity"));
 const Incidents = lazy(() => import("./features/incidents/Incidents"));
 const Audit = lazy(() => import("./features/audit/Audit"));
 const Policies = lazy(() => import("./features/policies/Policies"));
+const Canaries = lazy(() => import("./features/canaries/Canaries"));
 const SandboxAudit = lazy(() => import("./features/sandbox/SandboxAudit"));
 const Guide = lazy(() => import("./features/guide/Guide"));
 
@@ -92,6 +94,12 @@ const navigation: {
     name: "Policies",
     icon: SlidersHorizontal,
     privileged: false,
+  },
+  {
+    path: "/canaries",
+    name: "Canary Tokens",
+    icon: Bird,
+    privileged: true,
   },
   {
     path: "/sandbox-audit",
@@ -604,6 +612,14 @@ export default function App() {
                   }
                 />
                 <Route path="policies" element={<Policies />} />
+                <Route
+                  path="canaries"
+                  element={
+                    <Protected privileged>
+                      <Canaries />
+                    </Protected>
+                  }
+                />
                 <Route
                   path="sandbox-audit"
                   element={

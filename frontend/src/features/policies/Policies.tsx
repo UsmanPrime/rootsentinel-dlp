@@ -19,6 +19,10 @@ import type { PolicyPage, PolicyView } from "../../lib/contracts";
 
 const RULE_SET_V1 = "rs-policy-v1";
 const RULE_SET_V2 = "rs-policy-v2";
+const RULE_SET_V3 = "rs-policy-v3";
+/** Rule sets that evaluate content-defined chunks and so carry a content-defined threshold. */
+const usesContentChunks = (ruleSet: string | null | undefined) =>
+  ruleSet === RULE_SET_V2 || ruleSet === RULE_SET_V3;
 /** The server's default (policy.DEFAULT_CDC_THRESHOLD), offered when a policy first moves to rs-policy-v2. */
 const DEFAULT_CDC_THRESHOLD = 2048;
 
@@ -49,7 +53,7 @@ export default function Policies() {
     const ruleSet = String(values.get("rule_set"));
     const cdcThreshold = Number(values.get("cdc_threshold"));
     if (
-      ruleSet === RULE_SET_V2 &&
+      usesContentChunks(ruleSet) &&
       (!Number.isInteger(cdcThreshold) ||
         cdcThreshold < 1 ||
         cdcThreshold > 10485760)
@@ -69,7 +73,9 @@ export default function Policies() {
             block_enabled: values.get("enabled") === "on",
             threshold,
             rule_set: ruleSet,
-            ...(ruleSet === RULE_SET_V2 ? { cdc_threshold: cdcThreshold } : {}),
+            ...(usesContentChunks(ruleSet)
+              ? { cdc_threshold: cdcThreshold }
+              : {}),
           }),
           auth!.csrf_token,
         ),
@@ -148,9 +154,11 @@ export default function Policies() {
                 <span className="field-caption">RULE SET</span>
                 <strong>{active.data.rule_set ?? RULE_SET_V1}</strong>
                 <p>
-                  {active.data.rule_set === RULE_SET_V2
-                    ? "Evaluates fixed blocks and content-defined chunks."
-                    : "Evaluates fixed blocks only. Shifted copies are missed."}
+                  {active.data.rule_set === RULE_SET_V3
+                    ? "Fixed blocks, content-defined chunks and canary tokens. A registered canary always blocks, whatever the thresholds."
+                    : active.data.rule_set === RULE_SET_V2
+                      ? "Evaluates fixed blocks and content-defined chunks."
+                      : "Evaluates fixed blocks only. Shifted copies are missed."}
                 </p>
               </div>
               <div>
@@ -175,6 +183,13 @@ export default function Policies() {
               <li>
                 <strong>Fail closed.</strong> Invalid, unauthorized or failed
                 evaluations never authorize release.
+              </li>
+              <li>
+                <strong>Canary token found → BLOCK.</strong> Under rule set
+                rs-policy-v3 a registered, active canary token anywhere in the
+                content blocks the transfer and is the recorded reason, before
+                any other rule. Turning partial matching off does not disable
+                it, and no role can bypass it.
               </li>
               <li>
                 <strong>Exact match → BLOCK.</strong> This rule takes precedence
@@ -294,9 +309,12 @@ export default function Policies() {
                   <option value={RULE_SET_V2}>
                     rs-policy-v2 · fixed blocks and content-defined chunks
                   </option>
+                  <option value={RULE_SET_V3}>
+                    rs-policy-v3 · adds canary tokens, which always block
+                  </option>
                 </select>
               </label>
-              {(ruleSet ?? active.data.rule_set) === RULE_SET_V2 && (
+              {usesContentChunks(ruleSet ?? active.data.rule_set) && (
                 <label>
                   Minimum bytes in shared content-defined chunks
                   <input

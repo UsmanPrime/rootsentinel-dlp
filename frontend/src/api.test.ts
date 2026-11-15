@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, fixture, jsonBody, sourceSample } from "./api";
+import {
+  api,
+  ApiError,
+  fixture,
+  jsonBody,
+  SYNTHETIC_CANARY_TOKEN,
+  sourceSample,
+} from "./api";
 import { errorMessage } from "./lib/errors";
 afterEach(() => vi.unstubAllGlobals());
 describe("HTTP boundary", () => {
@@ -71,6 +78,19 @@ describe("HTTP boundary", () => {
     expect(fixture("protected")).toEqual(fixture("renamed"));
     expect(fixture("odd").byteLength).toBe(2049);
     expect(fixture("empty").byteLength).toBe(0);
+  });
+  it("builds the synthetic canary sample byte for byte as the server's fixture", () => {
+    // The same bytes as backend/app/canaries.synthetic_decoy() and fixtures/canary/synthetic-canary-v1.txt.
+    const sample = fixture("canary");
+    expect(sample.byteLength).toBe(202);
+    expect(createHash("sha256").update(sample).digest("hex")).toBe(
+      "49379e5d43af3a504d87dcc2906cf7b4d78e548abe11e774267d9e67988d537d",
+    );
+    expect(new TextDecoder().decode(sample)).toContain(
+      `Reference: ${SYNTHETIC_CANARY_TOKEN}\n`,
+    );
+    // Same format as the server's tokens: RSC1- and 26 base32 characters.
+    expect(SYNTHETIC_CANARY_TOKEN).toMatch(/^RSC1-[A-Z2-7]{26}$/);
   });
   it("builds the source sample byte for byte as the server's seed asset", () => {
     // The same constant as SOURCE_SAMPLE_SHA256 in backend/app/synthetic.py.

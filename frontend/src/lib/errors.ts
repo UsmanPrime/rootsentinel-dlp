@@ -44,6 +44,8 @@ const messages: Record<string, string> = {
     "This visitor session has used all of its scans. Start a new session to continue.",
   VISITOR_RELEASE_CAP:
     "This visitor session has used all of its release attempts. Start a new session to continue.",
+  CANARY_LIMIT:
+    "The limit of registered canary tokens is reached. Revoked canaries count toward it.",
   RESOLUTION_REQUIRED:
     "Enter a resolution reason before closing this incident.",
 };
@@ -63,6 +65,8 @@ export function errorMessage(error: unknown): string {
 }
 
 export const reasonText: Record<string, string> = {
+  CANARY_TOKEN_MATCHED:
+    "The content contains a registered canary token, a confirmed leak signal. It is always blocked.",
   EXACT_PROTECTED_FILE:
     "The entire file matches registered protected bytes, regardless of its name.",
   BLOCK_THRESHOLD_MET:
