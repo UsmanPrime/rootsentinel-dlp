@@ -27,8 +27,8 @@ from .config import VISITOR_ABSOLUTE_SECONDS
 from .models import Asset, AssetVersion, PolicyDecision, PolicyVersion, RegistryState, ScanEvaluation
 from .visitors import LOG as VISITOR_LOG, VisitorService, visitor_user_ids
 from .policy import active_policy, change_policy, policy_view
-from .registry import asset_view, manifest_for, register, retire, version_fingerprint, version_view
-from .scans import get_scan, run_scan
+from .registry import asset_view, bound_lock_wait, is_lock_timeout, manifest_for, register, retire, version_fingerprint, version_view
+from .scans import get_scan, predecode, run_scan
 from .schemas import (
     AssetPage, AssetView, AuthView, ErrorView, IntegrityInput, IntegrityView, Label,
     LoginInput, PolicyInput, PolicyPage, PolicyView, ProfileView, ProofView, ScanPage, ScanSummary,
@@ -55,8 +55,16 @@ MANAGED_HEADERS = {b"cache-control", b"x-content-type-options", b"referrer-polic
                    b"strict-transport-security", b"content-security-policy", b"content-security-policy-report-only"}
 
 
+# A capacity refusal says when to try again. These codes are refusals made before any work was done (no audit event, no
+# visitor submission): the intake slots are taken, or the registry lock could not be had within LOCK_WAIT_MS.
+RETRY_AFTER_SECONDS = "5"
+CAPACITY_CODES = frozenset({"SCAN_CAPACITY", "TRANSFER_CAPACITY"})
+
+
 def error_response(code, status):
-    return JSONResponse({"error": {"code": code, "outcome": "INDETERMINATE", "release_authorized": False}}, status_code=status)
+    headers = {"Retry-After": RETRY_AFTER_SECONDS} if code in CAPACITY_CODES and status == 503 else None
+    return JSONResponse({"error": {"code": code, "outcome": "INDETERMINATE", "release_authorized": False}}, status_code=status,
+                        headers=headers)
 
 
 def forwarded_client(headers, hops):
@@ -361,7 +369,10 @@ def create_app(settings: Settings | None = None):
     PageOffset = Annotated[int, Query(ge=0, le=100000)]
 
     @app.get("/health")
-    def health():
+    async def health():
+        # A coroutine, not a plain function: it makes no database call and does no work, so it answers on the event loop
+        # at once instead of waiting for a worker thread, which under a CPU-bound scan is the slow part (the interpreter
+        # is shared). tests/test_scan_concurrency.py measures it.
         # hosted: the server's own view (an https origin), so the interface never guesses from the hostname.
         # commit: the deployed commit id or "unknown"; max_upload_bytes: the upload cap the interface should enforce.
         return {"status": "ok", "mode": settings.mode, "release_configured": settings.mode == "local" and bool(settings.audit_key_file and settings.checkpoint_root and settings.transparency_key_file),
@@ -539,10 +550,21 @@ def create_app(settings: Settings | None = None):
     @app.post("/api/v1/scans", response_model=ScanView, status_code=201, openapi_extra=RAW_BODY)
     async def scan(request: Request, actor: Actor, filename: Label = "candidate.bin"):
         def action(snapshot):
-            with db.transaction() as s:
-                if actor.role == "VISITOR":
-                    visitors.consume_submission(s, actor, audited=False)  # a plain scan writes no audit event
-                return run_scan(s, actor, filename, snapshot)
+            try:
+                with db.transaction() as s:
+                    if actor.role == "VISITOR":
+                        bound_lock_wait(s)
+                        visitors.consume_submission(s, actor, audited=False)  # a plain scan writes no audit event
+                    # The decode step is pure CPU on the upload. It runs before the registry lock is taken (run_scan takes it),
+                    # and after the visitor's cap check, so a refused visitor costs no decode.
+                    decoded = predecode(snapshot)
+                    bound_lock_wait(s)
+                    return run_scan(s, actor, filename, snapshot, decoded=decoded)
+            except SQLAlchemyError as error:
+                if is_lock_timeout(error):
+                    # The transaction rolled back: no scan, no audit event and no visitor submission were written.
+                    raise DomainError("SCAN_CAPACITY", 503) from None
+                raise
         return await intake(request, action, actor)
 
     @app.get("/api/v1/scans", response_model=ScanPage)

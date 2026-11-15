@@ -8,12 +8,19 @@ from .detection import detect
 from .errors import DomainError
 from .models import MatchEvidence, PolicyDecision, ScanEvaluation
 from .policy import DETECTORS, RULE_SET_V4, active_policy, evaluate, policy_view, profiles_for
-from .rescan_eval import rescan_upload
+from .rescan_eval import Decoded, decode_upload, rescan_upload
 from .registry import lock_state
 from .schemas import DecisionView, DetectionView, MatchView, ProfileEvidence, ScanView
 
 
-def run_scan(s, principal, filename, snapshot):
+def predecode(snapshot) -> Decoded:
+    """The decode step of rs-policy-v4 on the upload alone: pure CPU, no database, no lock. The callers that scan an upload
+    run it before they open the transaction that takes the registry lock, and pass the result to ``run_scan``. Without it
+    ``run_scan`` decodes by itself, after taking the lock (tests, other callers). A policy that is not rs-policy-v4 ignores it."""
+    return decode_upload(snapshot.data)
+
+
+def run_scan(s, principal, filename, snapshot, decoded: Decoded | None = None):
     principal.require("ADMIN", "ANALYST", "EMPLOYEE", "VISITOR")
     if principal.role == "VISITOR":
         s.info["synthetic_only"] = True
@@ -29,7 +36,7 @@ def run_scan(s, principal, filename, snapshot):
     if policy.rule_set == RULE_SET_V4:
         # rs-policy-v4 also judges what is encoded inside the upload. The decoded evidence is added after the decision
         # (the rules read the upload's own evidence by profile id) and is stored with the scan like the rest.
-        rescan = rescan_upload(s, snapshot.data, state.revision)
+        rescan = rescan_upload(s, snapshot.data, state.revision, decoded=decoded)
         decision = evaluate(detection, policy_view(policy), rescan=rescan)
         detection = detection.model_copy(update={"profiles": [*detection.profiles, *rescan.evidence]})
     else:

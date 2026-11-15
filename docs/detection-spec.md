@@ -205,17 +205,35 @@ segment is then matched like any file, and the rule set judges the results with 
   special handling: their payload is a run. Lines of equal width joined by LF or CRLF (MIME and PEM wrapping) are one
   run, and a padded line ends the block. The minimum is 32 encoded characters after line breaks are removed, so an encoded
   canary (44 characters) is found.
-* **Decoding.** Strict first: a length that is a multiple of four and correct padding give one variant at shift 0. If strict
-  decoding fails, the run may be glued to neighbouring alphanumerics, so the leading 0, 1, 2 and 3 characters are tried
-  as the alignment, a partial trailing quantum is completed (two or three characters carry one or two bytes) or dropped
-  (one character carries none), and every variant that decodes is kept. A run that decodes in no variant is ignored
-  without any output.
+* **Escapes.** Base64 that travels inside JSON or source code often carries escape sequences, and a backslash is in no base64
+  alphabet, so accepting them adds no false joins. These are read as the character they stand for, anywhere in the upload
+  and not only inside JSON: `\/` and `\u002F` (`/`), `\u002B` (`+`, which System.Text.Json escapes) and `\u003D` (`=`), with
+  upper or lower case hex digits. They count as one character towards the 16 and 32 character minimums. The span reported for
+  a run is in the original bytes and covers the escaped text; the normalised text is used for decoding only and is never
+  returned, logged or stored. Any other escape ends the run (`\u0041`, `\\`, `\t`).
+* **Literal line breaks.** The two character sequences `\n` and `\r`, and `\r\n`, are line breaks for the wrapped block rule, so
+  PEM or MIME text inside a JSON string is one run. The letter after the backslash is not part of the next line: a token
+  never starts with `n` or `r` directly after a backslash. A block that uses a literal break may also start after an opening
+  quote and end at a closing quote (a JSON string value); a block of real line breaks keeps the stricter rule and needs a line
+  break or the start of the upload in front of its first line.
+* **Decoding.** A padded run is decoded strictly first: a length that is a multiple of four and correct padding give one
+  variant at shift 0, and the shifts are tried only when that fails. A run without padding always tries the front shifts 0, 1,
+  2 and 3, even when strict decoding succeeds, because a glue prefix can make the whole length a multiple of four and then
+  decode strictly at the wrong alignment. At each shift a partial trailing quantum is completed (two or three characters carry
+  one or two bytes) or dropped (one character carries none), and every variant that decodes is kept; identical decoded bytes
+  are kept once. A run that decodes in no variant is ignored without any output. Only runs without padding and with a length
+  that is a multiple of four gain work from the shift rule (up to three more decodes), since other lengths already tried all
+  four shifts.
 * **Depth.** Decoded bytes are searched again, up to depth 2 (base64 inside base64). Depth 3 is not decoded, and a test
   pins that as a limitation.
 * **Bound.** Decoding shrinks data to three quarters, and four alignment variants per run bound depth 1 at three times
-  the input. The total decoded size of one upload is limited to four times its size plus 1 MiB. Exceeding it is never
-  skipped silently: the decision is BLOCK with the reason `RESCAN_LIMIT_EXCEEDED`, whatever `block_enabled` says, unless
-  another rule already blocked. Honest content stays far below the limit.
+  the input. A benign file that is base64 of base64, both without padding, adds another 2.25 times at depth 2. The total
+  decoded size of one upload is therefore limited to six times its size plus 1 MiB (it was four times before the shift rule
+  applied to unpadded runs; a 1 MiB unpadded file and a 1 MiB double encoded file are tests that must stay under it). Exceeding
+  it is never skipped silently: the decision is BLOCK with the reason `RESCAN_LIMIT_EXCEEDED`, whatever `block_enabled` says,
+  unless another rule already blocked. Honest content stays below the limit. Input made to decode to base64 again under every
+  alignment, such as a run of the letter `V` longer than about 175 KiB (it decodes to `U` at every shift, and `U` is base64),
+  reaches about twelve times its size and is refused this way; a test pins it.
 
 ### How the layers are matched
 
@@ -303,11 +321,13 @@ These are properties of the method. They are asserted by tests where a test can 
 | Hex, base32, uuencode, quoted-printable, UTF-16 and other encodings | Only base64 is decoded |
 | Compressed or archived content (zlib, gzip, ZIP) and encrypted content | The decoded bytes are not text of the protected file |
 | Base64 split with junk characters inside, or across separate fields or files | A run ends at the first foreign byte, and a piece shorter than 32 characters is not decoded. The combination per depth only helps for pieces that are each a run |
-| Base64 inside JSON escapes (`\/` for `/`, `\n` for a line break) | The escapes end a run; they are not unescaped |
+| Escapes other than the ones listed above (`\u0041`, `\\`, `\t`, an escape of a letter) | They end a run and are not interpreted |
+| A glue prefix of four or more characters on a padded run | The padding fixes the end of the run, not its start, so garbage bytes stay in front of the decoded file. An exact match fails; the content-defined chunks resynchronise after the garbage when the file is large enough for them to cut (a test pins the garbage prefix) |
 | Lines of equal width holding separately encoded, unpadded pieces whose length is not a multiple of four | They are joined as one wrapped run and decode out of alignment |
+| A quote directly before the first of several lines joined by real line breaks | Only blocks with literal line breaks may start after a quote |
 | Nesting deeper than 2 | Depth 3 is not decoded |
 | Runs shorter than 32 characters | Not decoded |
-| A glued, unpadded run that happens to have a length of a multiple of four | Only shift 0 is tried after a strict decode succeeds |
+| Input built to decode to base64 under every alignment (for example a long run of `V`) | It exceeds the decode bound, so it is blocked with `RESCAN_LIMIT_EXCEEDED` instead of being scanned |
 | A protected file that is not aligned to a fixed block, in a short decoded piece | As for plain content: the fixed profile needs aligned whole blocks and the content-defined profile needs whole chunks |
 
 ## Evidence bounds
@@ -350,51 +370,85 @@ gateway.
 ### Scan time under rs-policy-v4
 
 Measured with `scripts/benchmark_cdc.py --encoded` (median of 7 scans, one request each: upload, fingerprints, the
-decode layer, lookups, decision, persistence), on a disposable local gateway, one backend after the other on the same
-idle machine. "Before" is `rs-policy-v3`, "after" is `rs-policy-v4`, "before again" repeats v3 to show the spread of the
-run. The inputs are synthetic: `base64_full` is one MIME wrapped run of about 1 MiB, `base64_noise` is base64 alphabet
-noise cut into 35 character runs (29,127 runs with four alignment variants each, 116,508 decoded segments of about 26
-bytes, the worst case per byte for the decoder), and `pieces_1500` is 1,500 distinct encoded pieces.
+decode layer, lookups, decision, persistence), on a disposable local gateway (one uvicorn worker) with PostgreSQL 17 in a
+container, one rule set after the other on the same machine. "Before" is `rs-policy-v3`, "after" is `rs-policy-v4`, "before
+again" repeats v3 to show the spread of the run. The inputs are synthetic: `base64_full` is one MIME wrapped run of about 1 MiB
+without padding and `base64_padded` the same with padding (an unpadded run keeps four alignment variants since chunk T3.1, a
+padded one decodes strictly once), `base64_noise` is base64 alphabet noise cut into 35 character runs (29,127 runs, four
+variants each), `base64_noise32` the same cut into 32 character runs, the shortest run that is decoded (31,775 runs; a length
+that is a multiple of four now also keeps four variants, so this is the worst case per byte), and `pieces_1500` is 1,500
+distinct encoded pieces.
 
-PostgreSQL 17 in a container, registry of the two seed assets (the hosted demo's registry):
-
-| Input | Before (v3) | After (v4) | Before again (v3) |
-|---|---|---|---|
-| 64 KiB, unrelated | 0.026 s | 0.040 s | 0.026 s |
-| 1 MiB, unrelated | 0.628 s | 0.670 s | 0.618 s |
-| 1 MiB, fully base64 | 0.632 s | 1.000 s | 0.643 s |
-| 1 MiB, base64 alphabet noise | 0.626 s | 2.226 s | 0.643 s |
-| 1 MiB, 1,500 encoded pieces (source sample slices, 7 match) | 0.586 s | 0.713 s | 0.594 s |
-
-The same on PostgreSQL 17 with a registry of 1,702 assets (1,500 of 100 to 690 bytes, 200 of 1 to 60 KiB), where
-`pieces_1500` are the 1,500 small assets, each encoded whole, so every piece is a distinct exact match:
+Registry of the two seed assets (the hosted demo's registry):
 
 | Input | Before (v3) | After (v4) | Before again (v3) |
 |---|---|---|---|
-| 1 MiB, unrelated | 0.666 s | 0.779 s | 1.055 s |
-| 1 MiB, fully base64 | 0.440 s | 1.088 s | 0.897 s |
-| 1 MiB, base64 alphabet noise | 0.439 s | 3.287 s | 0.899 s |
-| 1 MiB, 1,500 encoded pieces, all matching | 0.637 s | 1.603 s | 0.732 s |
+| 64 KiB, unrelated | 0.024 s | 0.030 s | 0.024 s |
+| 1 MiB, unrelated | 0.151 s | 0.153 s | 0.153 s |
+| 1 MiB, fully base64, no padding | 0.296 s | 0.531 s | 0.294 s |
+| 1 MiB, fully base64, padded | 0.194 s | 0.279 s | 0.199 s |
+| 1 MiB, base64 alphabet noise, 35 character runs | 0.501 s | 0.787 s | 0.500 s |
+| 1 MiB, base64 alphabet noise, 32 character runs | 0.529 s | 0.854 s | 0.534 s |
+| 1 MiB, 1,500 encoded pieces | 0.243 s | 0.235 s | 0.245 s |
 
-SQLite gave the same picture (1 MiB noise: 2.04 s with the seed registry and 4.03 s with the large one; 1,500 matching
-pieces: 1.54 s). The spread between the two v3 runs is up to about 0.4 s on this machine.
+Registry of 1,702 assets (1,500 of 100 to 690 bytes, 200 of 1 to 60 KiB), where `pieces_1500` are the 1,500 small assets, each
+encoded whole, so every piece is a distinct exact match:
 
-Live estimate. The hosted demo ran 1 MiB of unrelated bytes under `rs-policy-v2` in 1.66 s at 0.15 CPU. The same input took
-0.668 s (seed registry) and 0.762 s (large registry) in the PostgreSQL setup above, so the estimates scale by 2.49 and
-2.18:
+| Input | Before (v3) | After (v4) | Before again (v3) |
+|---|---|---|---|
+| 64 KiB, unrelated | 0.028 s | 0.049 s | 0.028 s |
+| 1 MiB, unrelated | 0.162 s | 0.152 s | 0.156 s |
+| 1 MiB, fully base64, no padding | 0.300 s | 0.548 s | 0.301 s |
+| 1 MiB, fully base64, padded | 0.200 s | 0.475 s | 0.198 s |
+| 1 MiB, base64 alphabet noise, 35 character runs | 0.510 s | 1.037 s | 0.566 s |
+| 1 MiB, base64 alphabet noise, 32 character runs | 0.562 s | 1.105 s | 0.535 s |
+| 1 MiB, 1,500 encoded pieces | 0.218 s | 0.954 s | 0.269 s |
+
+Live estimate. The hosted demo ran 1 MiB of unrelated bytes under `rs-policy-v2` in 1.66 s at 0.15 CPU. The same input under
+`rs-policy-v2` took 0.158 s on the seed registry (the mean of two runs made before and after the v3 and v4 runs: 0.164 s and
+0.152 s), so the estimates scale by 10.51. The same factor is used for the large registry: its own v2 runs (0.266 s and
+0.498 s) disagree by a factor of two, which means the machine was disturbed while they ran, while its v3 and v4 runs of
+unrelated bytes (0.162 s, 0.152 s, 0.156 s) match the seed registry's.
 
 | Input, 1 MiB | Seed registry | Large registry |
 |---|---|---|
-| unrelated | 1.7 s | 1.7 s |
-| fully base64 | 2.5 s | 2.4 s |
-| base64 alphabet noise, the worst case | 5.5 s | 7.2 s |
-| 1,500 encoded pieces | 1.8 s | 3.5 s |
+| unrelated | 1.6 s | 1.6 s |
+| fully base64, no padding | 5.6 s | 5.8 s |
+| fully base64, padded | 2.9 s | 5.0 s |
+| base64 alphabet noise, 35 character runs | 8.3 s | 10.9 s |
+| base64 alphabet noise, 32 character runs | 9.0 s | 11.6 s |
+| 1,500 encoded pieces | 2.5 s | 10.0 s |
+
+The seed registry is the live one. Its worst case, the 32 character noise, is estimated at 9.0 s, under the 10 second stop that
+was set for this work and close to it. Over `rs-policy-v3` the decode layer adds 0.32 s locally for that input
+(0.854 s against 0.529 s), 0.24 s for the fully base64 file without padding (which keeps four variants since the shift
+rule) and 0.09 s for the padded one. With the large registry the worst case is 12 s: its content-defined
+chunks have lengths of 24 bytes and more, the 32 character runs decode to 24 byte segments, and the length gate lets more of
+them through (see below). A deployment whose registry is large and whose hosting is as small as the demo's should lower the
+upload limit, or stay on `rs-policy-v3`.
 
 The visitor upload limit is 64 KiB, which bounds a visitor's worst case at about a sixteenth of these figures. The hosted
-demo's own upload limit is 1 MiB. A scan holds the registry lock for its whole duration, as chunking always has.
+demo's own upload limit is 1 MiB.
 
-How the noise worst case grows with the registry (in process on the same PostgreSQL, median of 3, decode layer only; the
-length sets are the numbers of distinct registered exact sizes, fixed chunk lengths and content-defined chunk lengths):
+Registry lock. The decode step runs before the transaction that takes the registry lock. Measured on the 1 MiB inputs
+(median of 5, from the return of the lock to the commit, with the decode inside the lock as "before" and ahead of it as
+"after"; the whole unit of work takes as long as before):
+
+| Input, 1 MiB | Lock held before, PostgreSQL | Lock held after, PostgreSQL | SQLite before | SQLite after |
+|---|---|---|---|---|
+| noise, 35 character runs | 1.25 s | 0.72 s | 1.25 s | 0.59 s |
+| noise, 32 character runs | 1.29 s | 0.65 s | 1.28 s | 0.65 s |
+| fully base64, no padding | 0.74 s | 0.51 s | 0.87 s | 0.61 s |
+| unrelated | 0.21 s | 0.15 s | 0.20 s | 0.14 s |
+
+What stays inside the lock is the fingerprints and content-defined chunking of the upload itself, the length query, the keys
+of the decoded segments, the lookups and the writes. Peak memory of one scan (`tracemalloc` over the whole scan): 65 MiB for
+the 32 character noise (the decode step alone 38 MiB), 60 MiB for the 35 character noise, 5 MiB for fully base64, 2 MiB for
+1,500 pieces and 1 MiB for unrelated bytes.
+
+How the noise worst case grows with the registry (in process on the same PostgreSQL, median of 3, decode layer only, measured
+for 35 character runs before the shift rule; the length sets are the numbers of distinct registered exact sizes, fixed chunk
+lengths and content-defined chunk lengths):
 
 | Registry | Exact | Fixed | Content-defined | Noise rescan |
 |---|---|---|---|---|
@@ -408,7 +462,7 @@ The gate stops helping once the registry holds the length of the segments. The n
 a registry that holds an asset of one of those sizes lets every segment through, and the cost returns toward the
 ungated level (the last row). A deployment whose registry is large and whose hosting is as small as the demo's should
 lower the upload limit, or stay on `rs-policy-v3`. The live registry is the two seed assets, and the worst case there is
-the 5.5 s estimate above.
+the estimate above.
 
 ## Testable limitations
 

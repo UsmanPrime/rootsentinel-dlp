@@ -12,7 +12,7 @@ from app.crypto import fingerprint_bytes
 from app.rescan_eval import _fixed_profile
 from app.synthetic import protected_sample, source_sample
 
-from .rescan_support import FIXTURES, PLAIN, add, add_canary, register_protected
+from .rescan_support import FIXTURES, PLAIN, add, add_canary, base64_fixtures, register_protected
 
 FIXED, CDC = profiles.FIXED_ID, profiles.CDC_ID
 
@@ -231,11 +231,11 @@ def test_a_segment_of_an_unregistered_total_length_still_matches_a_registered_fi
         assert found.layers and rescan_eval.rescan_upload(s, base64.b64encode(segment), 1, gate=False) == found
 
 
-SEED, CASES = 20261115, 240
+SEED, BASE_CASES, CASES = 20261115, 240, 300      # the last 60 cases use escapes, literal breaks and unpadded glue
 
 
-def test_gate_on_and_off_agree_on_240_seeded_random_registries_and_encoded_segments(system):
-    """Fixed seed, 240 cases. Each case registers a random set of assets (sizes from a few bytes to several chunks), then
+def test_gate_on_and_off_agree_on_300_seeded_random_registries_and_encoded_segments(system):
+    """Fixed seed, 300 cases (the first 240 as before; the last 60 add escaped base64, literal line breaks and unpadded glue). Each case registers a random set of assets (sizes from a few bytes to several chunks), then
     scans a random encoded upload built from random bytes and from slices of those assets at aligned and unaligned
     positions, with junk, glue, wrapping, double encoding and the synthetic canary. The whole decode path runs with the
     gate on and with it off; the results must be equal, and also equal to the per-layer matchers on every layer."""
@@ -271,6 +271,18 @@ def test_gate_on_and_off_agree_on_240_seeded_random_registries_and_encoded_segme
                 piece = rng.randbytes(rng.randint(24, 1500))
             piece = (rng.randbytes(rng.randint(1, 40)) if rng.random() < 0.4 else b"") + piece + rng.randbytes(rng.randint(0, 40))
             text = base64.b64encode(piece)
+            if case >= BASE_CASES:
+                mode = rng.choice(["php", "dotnet", "pem_literal", "unpadded_glue"])
+                if mode == "php":
+                    text = base64_fixtures.php_style(text)
+                elif mode == "dotnet":
+                    text = base64_fixtures.dotnet_style(text)
+                elif mode == "pem_literal":
+                    text = b'"' + b"\\n".join(text[i:i + 64] for i in range(0, len(text), 64)) + b'"'
+                else:
+                    text = base64_fixtures.glued_unpadded(piece, rng.randint(1, 3))
+                parts.append(text)
+                continue
             roll = rng.random()
             if roll < 0.15:
                 text = base64.b64encode(text)

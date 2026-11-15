@@ -13,6 +13,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.api import create_app
 from app.audit import KeyRing
+from app.settings import DEFAULT_UPLOAD_BYTES
 from app.db import now
 from app.errors import DomainError
 from app.gateway_models import AuditEvent, Incident, ReleaseAttempt, Transfer
@@ -229,7 +230,7 @@ def test_empty_and_fixture_path(client, login):
 
 def test_oversized_and_partial_upload(client, login):
     login(client)
-    assert submit(client, b"X" * (10485760 + 1)).status_code == 413
+    assert submit(client, b"X" * (DEFAULT_UPLOAD_BYTES + 1)).status_code == 413
     response = client.post("/api/v1/transfers", content=b"short", headers={"Content-Type": "application/octet-stream", "Content-Length": "99", "Idempotency-Key": str(uuid4())})
     assert response.status_code == 400
     assert client.get("/api/v1/transfers").json()["items"] == []

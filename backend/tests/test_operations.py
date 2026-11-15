@@ -28,7 +28,7 @@ def health(settings, base_url):
 def test_health_reports_a_local_deployment_with_unknown_commit_by_default(system):
     body = health(system[0], "http://127.0.0.1:5173")
     assert body == {"status": "ok", "mode": "local", "release_configured": True, "hosted": False,
-                    "commit": "unknown", "max_upload_bytes": 10485760, "visitor_mode": False,
+                    "commit": "unknown", "max_upload_bytes": 1048576, "visitor_mode": False,
                     "visitor_upload_bytes": 65536}
 
 
@@ -115,6 +115,9 @@ def test_startup_and_every_tenth_maintenance_run_log_peak_memory(system, monkeyp
                     break
                 time.sleep(0.05)
     messages = [r.getMessage() for r in caplog.records if r.name == "rootsentinel.memory"]
+    # A maintenance loop that an earlier test left running on the same logger can log before this application starts; this
+    # test judges the lines from this application's own startup line on.
+    messages = messages[next(i for i, m in enumerate(messages) if "at startup" in m):]
     assert messages[0] == "peak resident memory (VmHWM) at startup: 4096 KiB (4.0 MiB)"
     assert "peak resident memory (VmHWM) after 10 minutes: 4096 KiB (4.0 MiB)" in messages
     assert "peak resident memory (VmHWM) after 20 minutes: 4096 KiB (4.0 MiB)" in messages

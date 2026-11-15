@@ -104,7 +104,7 @@ tamper tests assume the attacker does not also possess audit integrity keys.
 | Object-ID guessing | Server-side ownership/role checks | Authorized analysts can inspect evidence |
 | Malicious paths | Generated snapshot IDs; agent admission is no-follow (descriptor-relative on POSIX, `lstat` plus identity checks on Windows) | Host compromise excluded; Windows keeps a small check-to-use window |
 | Source mutation | Scan frozen snapshot; release same checked buffer | Original producer state may be unstable |
-| Resource exhaustion | Upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 10 MiB, 1 MiB on the hosted demo); two processing slots | Distributed DoS outside project guarantee |
+| Resource exhaustion | Upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 1 MiB, at most 2 MiB, a memory bound); two processing slots refused at once with 503 and `Retry-After`; a 15 second registry lock wait | Distributed DoS outside project guarantee |
 | Proof substitution | Independently trusted expected manifest | Registry authority compromise defeats trust |
 | Audit edits | HMAC-SHA-256 chain and external checkpoints | Key compromise; uncheckpointed tail truncation |
 | Logs expose source/secrets | Allowlisted metadata and redaction tests | Infrastructure logs need separate review |

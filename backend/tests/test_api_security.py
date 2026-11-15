@@ -11,6 +11,7 @@ from sqlalchemy.exc import OperationalError
 from app.api import COOKIE, create_app
 from app.auth import digest, LoginLimiter
 from app.db import now
+from app.settings import DEFAULT_UPLOAD_BYTES
 from app.intake import receive_snapshot
 from app.models import ScanEvaluation, SessionRecord
 
@@ -139,7 +140,7 @@ def test_filename_and_label_injection(client, login, name):
 
 def test_upload_limits_mime_and_cleanup(client, login, system):
     login(client)
-    response = upload(client, "scans", data=b"x" * (10485760 + 1))
+    response = upload(client, "scans", data=b"x" * (DEFAULT_UPLOAD_BYTES + 1))
     assert response.status_code == 413
     assert list(system[0].paths.snapshots.iterdir()) == []
     assert client.post("/api/v1/scans", content=b"abc", headers={"content-type": "image/png"}).status_code == 415

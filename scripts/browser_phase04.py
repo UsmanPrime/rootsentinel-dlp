@@ -101,7 +101,7 @@ def main():
             page.get_by_role("button", name="Verify inclusion", exact=True).click(); expect(page.get_by_text("Original proof: VERIFIED", exact=True)).to_be_visible()
             screenshot("integrity-desktop"); axe("integrity"); passed("uneven tree, keyboard leaf selection, valid and tampered backend proofs")
             page.get_by_role("button", name="Fingerprint empty input").click(); expect(page.get_by_text("No leaves; no inclusion proof exists.", exact=False)).to_be_visible(); passed("empty input backend fingerprint")
-            large_data = b"L" * (1024 * 1025)
+            large_data = b"L" * (1024 * 1024)
             large = raw("/assets?label=Large-synthetic-tree", large_data).json()
             visit(f"/integrity?asset={large['asset_id']}&version={large['id']}"); assert page.locator("g.tree-node").count() <= 31
             expect(page.get_by_role("button", name="Select chunk 15", exact=True)).to_be_visible(); passed("1025-leaf tree renders bounded proof path")

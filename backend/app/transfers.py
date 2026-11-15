@@ -15,8 +15,8 @@ from .gateway_models import AuditEvent, Incident, ReleaseAttempt, Transfer
 from .gateway_schemas import TransferView
 from .incidents import create_incident
 from .models import SessionRecord, User
-from .registry import lock_state
-from .scans import get_scan, run_scan
+from .registry import bound_lock_wait, is_lock_timeout, lock_state
+from .scans import get_scan, predecode, run_scan
 from .snapshots import SnapshotStore
 
 TRANSITIONS = {
@@ -84,6 +84,7 @@ class Gateway:
         created = False
         try:
             with self.db.transaction() as s:
+                bound_lock_wait(s)
                 lock_state(s)
                 previous = s.scalar(select(Transfer).where(Transfer.actor_id == actor.id, Transfer.idempotency_key == idempotency_key))
                 if previous:
@@ -106,12 +107,16 @@ class Gateway:
                 s.add(t); s.flush()
                 identifier = t.id
                 self.audit.append(s, "TRANSFER_SUBMITTED", actor.id, t.id, digest=digest, size=len(snapshot.data))
+            # The decode step of rs-policy-v4 is pure CPU on the upload: it runs here, after admission and before the
+            # transaction that takes the registry lock, so the lock covers the lookups and the writes only.
+            decoded = predecode(snapshot)
             with self.db.transaction() as s:
+                bound_lock_wait(s)
                 lock_state(s)
                 t = self.owned(s, actor, identifier)
                 if t.state != "SCANNING":
                     raise DomainError("TRANSFER_TRANSITION_DENIED", 409)
-                scan = run_scan(s, actor, filename, snapshot)
+                scan = run_scan(s, actor, filename, snapshot, decoded=decoded)
                 t.scan_id = scan.id
                 target = {"ALLOW": "ALLOWED", "BLOCK": "BLOCKED"}.get(scan.decision.outcome, "ERROR")
                 transition(t, target, scan.decision.reason)
@@ -131,10 +136,11 @@ class Gateway:
             if target != "ALLOWED":
                 self.store.remove(snapshot.id)
             return result
-        except Exception:
+        except Exception as error:
             if created:
                 try:
                     with self.db.transaction() as s:
+                        bound_lock_wait(s)
                         lock_state(s)
                         t = s.scalar(select(Transfer).where(Transfer.snapshot_id == snapshot.id))
                         if t and t.state == "SCANNING":
@@ -142,6 +148,11 @@ class Gateway:
                             self.audit.append(s, "TRANSFER_ERROR", actor.id, t.id, reason="EVALUATION_FAILED")
                 finally:
                     self.store.remove(snapshot.id)
+            if is_lock_timeout(error):
+                # Waited the bounded time for the registry lock. Before the transfer exists this is a plain refusal that
+                # wrote nothing and charged nothing (the first transaction rolled back). After it (the second transaction)
+                # the transfer is already audited, so it ends in ERROR like any failed evaluation.
+                raise DomainError("SCAN_CAPACITY", 503) from None
             raise
 
     def release(self, actor, identifier):

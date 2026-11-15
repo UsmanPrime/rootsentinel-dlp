@@ -29,8 +29,8 @@ protection exists only where the organisation makes the agent's outbound directo
 Content limits are those of fixed 1 KiB block matching ([detection](detection-spec.md)): shifted, re-encoded
 (CRLF, UTF-16), compressed or archived copies and copies below the policy threshold are **known misses**.
 The tests assert these misses explicitly so they cannot be hidden. Files over 10 MiB are rejected by the
-agent and never scanned or delivered. A gateway configured with a lower upload cap answers 413
-`INPUT_TOO_LARGE`; the agent holds that file (`SUBMIT_REJECTED:INPUT_TOO_LARGE`) and delivers nothing. Files in subdirectories are not scanned (nonrecursive).
+agent and never scanned or delivered. The gateway's own upload cap is lower (default 1 MiB, at most 2 MiB), so a file between
+that cap and 10 MiB is answered 413 `INPUT_TOO_LARGE`; the agent holds that file (`SUBMIT_REJECTED:INPUT_TOO_LARGE`) and delivers nothing. Files in subdirectories are not scanned (nonrecursive).
 
 On Windows, separating *who may write* staging from *who may write* outbound is an **operator step** (a
 second account and ACLs). On a one-person machine the employee and the agent are the same user, so the
@@ -62,7 +62,7 @@ Each entry is classified with `lstat`; these are rejected, left in place, journa
 | `SPECIAL_FILE` | FIFO, socket, device |
 | `HARDLINK` | link count other than 1 |
 | `EMPTY_FILE` | zero bytes (visible reason, held; an empty file cannot be a protected asset) |
-| `TOO_LARGE` | over 10 MiB (the agent's own limit, equal to the gateway's default cap) |
+| `TOO_LARGE` | over 10 MiB (the agent's own limit; the gateway's upload cap is lower, see above) |
 | `IDENTITY_UNAVAILABLE` | the platform returned no file identity (fail closed) |
 
 Ordinary files are admitted by **stability polling**: the same (device, inode, size, mtime) on

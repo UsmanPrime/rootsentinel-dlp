@@ -35,7 +35,8 @@ flowchart LR
 | Traversal/filename injection | Strict display labels, generated tempfile name, no supplied storage paths | Not a hostile local filesystem admission adapter |
 | Mutable upload source | One streamed temporary copy becomes immutable bytes; original never reread | Client can upload arbitrary bytes; no producer authenticity |
 | Partial/oversized upload | Count actual bytes against the configurable upload cap, 60-second intake timeout, declared-length consistency, cleanup | Process crash may leave platform-dependent temporary files; no secure erasure claim |
-| Memory/query amplification | Upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 10 MiB), two intake slots, batched indexed lookup, evidence caps, bounded pages | Sustained authenticated traffic can exhaust disk metadata; operator quotas/retention later |
+| Memory/query amplification | Upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 1 MiB, at most 2 MiB, because a worst case scan costs about 65 MiB per MiB of input), two intake slots, batched indexed lookup, evidence caps, bounded pages | Sustained authenticated traffic can exhaust disk metadata; operator quotas/retention later |
+| Availability on small hosting (one worker, 0.15 CPU, 512 MB) | The decode step runs in a worker thread and before the registry lock; two intake slots, a third upload is refused at once (503, `Retry-After: 5`); the registry lock wait is bounded at 15 seconds on both databases; the decode total is bounded and a larger one is blocked; `/health` makes no database call and answers on the event loop; visitors upload at most 64 KiB | An authenticated user can keep both slots busy and so refuse other uploads for the length of a scan (up to about 5 to 7 seconds for a 1 MiB worst case input on the hosted plan); the interpreter is shared, so other requests slow down while a decode runs (measured: `/health` about 40 ms instead of 1 ms); no per-account scan quota |
 | Historical changes | Immutable-version DB triggers and immutable persisted evaluations | DBA can disable triggers; HMAC verification detects covered event tampering without keys |
 | Concurrent policy/registry edit | Shared state transaction lock and optimistic version preconditions | Serialized writes limit throughput |
 | Infrastructure failure | Rollback and INDETERMINATE response, never authorized release | Unavailable DB cannot persist its own failure |
@@ -75,8 +76,7 @@ application table or defeat a compromised key/host. Tail truncation needs an ind
 trusted checkpoint. Pre-Phase-03 records have no retroactive HMAC guarantee. Runtime and
 checkpoint failures may deny service; safety is prioritized over automatic retries.
 
-Resource limits: upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 10 MiB, 1 MiB on the
-hosted demo), two processing slots, 20 pending snapshots globally, ten per account,
+Resource limits: upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 1 MiB, at most 2 MiB), two processing slots, 20 pending snapshots globally, ten per account,
 `ROOTSENTINEL_TRANSFER_RATE_PER_MINUTE` transfer attempts per account per minute (default 30,
 10 on the hosted demo) and 120 globally, 20,000 audit events.
 Deployment is one worker; restart clears in-memory rate buckets. Analysis notes are
@@ -149,7 +149,7 @@ independent of this surface.
 | Audit stream filled or fail-closed | Hosted per-account transfer limit (10 per minute in `render.yaml`; the code default is 30), 1 MiB upload cap, the smoke test prints the sequence number; the audit still fails closed at 20000 events | Only authenticated accounts can add events, but a leaked class password can still exhaust the stream; recovery means a new database |
 | Free-tier restarts and sleep | Restart recovery marks interrupted transfers `ERROR` or `DELIVERY_UNKNOWN`; a vanished snapshot makes release fail closed | In-flight demonstrations can be lost; retained snapshots and checkpoints are not durable |
 | Audit rewrite after a restart | The HMAC chain and the key held only by the app host; signed tree heads stored in the database: at startup the tree is rebuilt and must match the latest head, or every audited action is refused (`test_transparency_log.py`) | Truncation or rollback **that also removes the stored heads** is not detected by the gateway itself; it is detected by any party that kept an earlier head outside the database (browser tab, `scripts/witness.py`, an exported bundle). Not forensic evidence. |
-| Uploaded content | Authenticated accounts only; 1 MiB on the hosted demo (code default 10 MiB); never executed or decompressed; removed on BLOCK, release or expiry; the interface asks for synthetic data | The reminder is not a control: a user can still upload real data, and chunk hashes and the label persist in the database |
+| Uploaded content | Authenticated accounts only; 1 MiB by default and on the hosted demo (2 MiB at most); never executed or decompressed; removed on BLOCK, release or expiry; the interface asks for synthetic data | The reminder is not a control: a user can still upload real data, and chunk hashes and the label persist in the database |
 | Supply chain | Locked Python and Node dependencies; every Python pin carries SHA-256 hashes, so pip refuses a changed file or an unlisted package; base images pinned by tag | Hashes are those published by the package index at lock time, not an attestation of the source; no image digests |
 
 Gateway invariants are re-asserted in the hosted configuration (`test_hosted_*`): a scan ALLOW is not a release credential, release

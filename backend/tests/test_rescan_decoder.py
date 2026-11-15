@@ -65,7 +65,7 @@ def test_runs_shorter_than_the_minimum_are_not_decoded():
     short = base64.b64encode(b"x" * 21)               # 28 characters
     assert len(short) < MIN_RUN and decode_layers(short) == []
     edge = base64.b64encode(b"x" * 24)                # exactly 32 characters
-    assert len(edge) == MIN_RUN and [s.data for s in decode_layers(edge)] == [b"x" * 24]
+    assert len(edge) == MIN_RUN and decode_layers(edge)[0].data == b"x" * 24     # unpadded: the other alignments follow
     assert decode_layers(b"a" * 31) == [] and decode_layers(b"") == []
 
 
@@ -124,8 +124,8 @@ def test_every_variant_that_decodes_is_kept_and_wrong_alignments_are_only_extra_
     assert shifts == [0, 1, 2, 3]
 
 
-def test_strict_decoding_gives_a_single_variant():
-    assert [shift for shift, _ in variants(Run(0, len(STANDARD), STANDARD, "standard"))] == [0]
+def test_strict_decoding_gives_a_single_variant_for_a_padded_run_only():
+    assert [shift for shift, _ in variants(Run(0, len(STANDARD), STANDARD, "standard"))] == [0, 1, 2, 3]   # unpadded: all four
     padded = base64.b64encode(b"z" * 29)
     assert padded.endswith(b"=") and [shift for shift, _ in variants(Run(0, len(padded), padded, "standard"))] == [0]
 
@@ -194,7 +194,7 @@ def test_decoded_bytes_are_within_the_budget_and_exceeding_it_raises():
     assert sum(len(s.data) for s in decode_layers(data)) <= rescan.budget_for(len(data))
     with pytest.raises(RescanLimitExceeded):
         decode_layers(STANDARD, budget=100)
-    assert rescan.budget_for(0) == 1 << 20 and rescan.budget_for(1000) == 4000 + (1 << 20)
+    assert rescan.budget_for(0) == 1 << 20 and rescan.budget_for(1000) == 6000 + (1 << 20)
 
 
 def test_the_budget_is_never_reached_by_honest_content_of_any_shape():

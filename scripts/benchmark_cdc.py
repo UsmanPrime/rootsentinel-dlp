@@ -55,9 +55,13 @@ def registry_assets(small: int = 1500, large: int = 200, seed: int = 4242, tiny=
 def encoded_inputs(registry_pieces: bool = False) -> dict[str, bytes]:
     """Inputs of about 1 MiB for the base64 layer of rs-policy-v4, all synthetic and deterministic:
 
-    base64_full     one MIME wrapped base64 run covering the whole file (decoded and matched as a single layer)
+    base64_full     one MIME wrapped base64 run covering the whole file, without padding (decoded and matched as a
+                    single layer; an unpadded run keeps four alignment variants)
+    base64_padded   the same with padding (one strict variant)
     base64_noise    base64-alphabet noise cut into runs of 35 characters, the most decodable runs per byte (four
                     alignment variants each); none decodes to anything that matches
+    base64_noise32  the same cut into runs of 32 characters, the shortest run that is decoded and, being a multiple of four,
+                    one that also keeps four variants since the shift rule of chunk T3.1 (the worst case per byte)
     pieces_1500     1,500 distinct 400-byte slices of the synthetic source sample, each encoded on its own, and the
                     seven fixed blocks of that sample (which do match), padded with unrelated text. With registry_pieces the
                     pieces are instead the 1,500 small assets of registry_assets(), each encoded whole, so every piece
@@ -67,6 +71,8 @@ def encoded_inputs(registry_pieces: bool = False) -> dict[str, bytes]:
     alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     noise = bytes(alphabet[b % 64] for b in stream(size))
     runs = b" ".join(noise[i:i + 35] for i in range(0, size, 35))[:size]
+    runs32 = b" ".join(noise[i:i + 32] for i in range(0, size, 32))[:size]
+    padded = base64.encodebytes(stream(57 * 13617 + 1))
     source = source_sample()
     if registry_pieces:
         pieces = [base64.b64encode(data) for label, data in registry_assets(large=0) if label.startswith("bench-small-")]
@@ -75,7 +81,7 @@ def encoded_inputs(registry_pieces: bool = False) -> dict[str, bytes]:
         pieces += [base64.b64encode(source[i:i + 1024]) for i in range(0, len(source), 1024)]
     joined = b"\n".join(pieces) + b"\n"
     filler = size - len(joined)
-    return {"base64_full": full, "base64_noise": runs, "pieces_1500": joined + (b"unrelated text. " * (filler // 16 + 1))[:filler]}
+    return {"base64_full": full, "base64_padded": padded, "base64_noise": runs, "base64_noise32": runs32, "pieces_1500": joined + (b"unrelated text. " * (filler // 16 + 1))[:filler]}
 
 
 def main(argv=None) -> int:

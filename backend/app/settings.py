@@ -28,6 +28,13 @@ def build_commit(environ=None) -> str:
     return "unknown"
 
 
+# The upload cap is a memory bound. Scanning an upload under rs-policy-v4 holds up to about 65 MiB of memory per MiB of
+# worst-case input (noise made of 32 character base64 runs, measured with tracemalloc), and two scans can run at once, so
+# 2 MiB at most: 2 x 2 MiB x 65 MiB = about 260 MiB, plus about 110 MiB for the process, stays under the 512 MB of the plan.
+# The default is the hosted value. The cap is checked when the configuration loads; the service refuses to start above it.
+DEFAULT_UPLOAD_BYTES = 1048576
+MAX_UPLOAD_BYTES = 2097152
+
 # (field, lowest, highest) for every operator-tunable visitor cap. The audit ceiling stays below the 20000 event
 # audit capacity, so real users always keep room.
 VISITOR_BOUNDS = (
@@ -65,7 +72,7 @@ class Settings:
     extra_hosts: tuple[str, ...] = ()
     trusted_proxy_hops: int = 0
     frontend_dir: Path | None = None
-    max_upload_bytes: int = 10485760
+    max_upload_bytes: int = DEFAULT_UPLOAD_BYTES
     transfer_rate_per_minute: int = 30
     # Optional single-address header set by the edge in front of the host (for example True-Client-IP).
     # Empty keeps the earlier behavior (socket peer, or the hop count above).
@@ -118,8 +125,10 @@ class Settings:
             object.__setattr__(self, "client_ip_header", name)
         if self.commit != "unknown" and COMMIT_PATTERN.fullmatch(self.commit) is None:
             object.__setattr__(self, "commit", "unknown")
-        if not 1024 <= self.max_upload_bytes <= 10485760:
-            raise ValueError("Upload cap must be 1024 through 10485760 bytes")
+        if not 1024 <= self.max_upload_bytes <= MAX_UPLOAD_BYTES:
+            raise ValueError(f"ROOTSENTINEL_MAX_UPLOAD_BYTES must be 1024 through {MAX_UPLOAD_BYTES} bytes (2 MiB); got {self.max_upload_bytes}. "
+                             "The cap is also a memory bound: a worst-case encoded upload takes about 65 MiB of memory per MiB, "
+                             "so a higher cap needs a larger instance (see docs/deployment.md)")
         if not 1 <= self.transfer_rate_per_minute <= 120:
             raise ValueError("Transfer rate must be 1 through 120 per minute")
         for name, low, high in VISITOR_BOUNDS:
@@ -159,7 +168,7 @@ class Settings:
             extra_hosts=tuple(h.strip() for h in os.environ.get("ROOTSENTINEL_EXTRA_HOSTS", "").split(",") if h.strip()),
             trusted_proxy_hops=_integer("ROOTSENTINEL_TRUSTED_PROXY_HOPS", 0),
             frontend_dir=Path(os.environ["ROOTSENTINEL_FRONTEND_DIR"]) if os.environ.get("ROOTSENTINEL_FRONTEND_DIR") else None,
-            max_upload_bytes=_integer("ROOTSENTINEL_MAX_UPLOAD_BYTES", 10485760),
+            max_upload_bytes=_integer("ROOTSENTINEL_MAX_UPLOAD_BYTES", DEFAULT_UPLOAD_BYTES),
             transfer_rate_per_minute=_integer("ROOTSENTINEL_TRANSFER_RATE_PER_MINUTE", 30),
             client_ip_header=os.environ.get("ROOTSENTINEL_CLIENT_IP_HEADER", "").strip(),
             commit=build_commit(),

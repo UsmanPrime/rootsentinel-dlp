@@ -76,14 +76,14 @@ def sign_in(client, credentials, name="employee"):
 def test_new_settings_default_to_the_earlier_behavior(system):
     settings = system[0]
     assert (settings.extra_hosts, settings.trusted_proxy_hops, settings.frontend_dir) == ((), 0, None)
-    assert (settings.max_upload_bytes, settings.transfer_rate_per_minute, settings.session_seconds, settings.retention_seconds) == (10485760, 30, 3600, 900)
+    assert (settings.max_upload_bytes, settings.transfer_rate_per_minute, settings.session_seconds, settings.retention_seconds) == (1048576, 30, 3600, 900)
     assert settings.hosted is False and replace(settings, origin=ORIGIN, secure_cookies=True).hosted is True
 
 
 @pytest.mark.parametrize("override", [
     {"extra_hosts": ("*.example.com",)}, {"extra_hosts": ("https://example.com",)}, {"extra_hosts": ("Example.com",)},
     {"extra_hosts": ("a b",)}, {"trusted_proxy_hops": 6}, {"trusted_proxy_hops": -1}, {"max_upload_bytes": 1023},
-    {"max_upload_bytes": 10485761}, {"transfer_rate_per_minute": 0}, {"transfer_rate_per_minute": 121},
+    {"max_upload_bytes": 2097153}, {"max_upload_bytes": 10485760}, {"transfer_rate_per_minute": 0}, {"transfer_rate_per_minute": 121},
     {"session_seconds": 59}, {"retention_seconds": 901},
 ])
 def test_invalid_hosted_settings_are_rejected(system, override):

@@ -23,7 +23,7 @@ PostgreSQL takes a row lock. Each unit of work uses a separate SQLAlchemy sessio
 
 Raw authenticated uploads pass through the existing streaming intake: actual received
 bytes, not Content-Length, determine the upload cap (`ROOTSENTINEL_MAX_UPLOAD_BYTES`, default
-10 MiB, 1 MiB on the hosted demo); inconsistent supplied lengths
+1 MiB, at most 2 MiB); inconsistent supplied lengths
 and disconnects fail. Intake lasts at most 60 seconds. Payloads are never executed,
 decompressed, decoded or treated as safe because of their extension.
 
