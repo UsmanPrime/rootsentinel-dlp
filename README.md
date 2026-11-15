@@ -235,9 +235,11 @@ zizmor) were run for the verification evidence; [docs/testing.md](docs/testing.m
   token that was retyped with a mistake, and text in a screenshot are not found, and a token that was seen once should be
   revoked. See the limitations in [canary tokens](docs/canary-tokens.md#limitations).
 * **Content defined scanning costs CPU.** The chunker is pure Python: about 1.7 seconds for a 1 MiB upload on 0.15 CPU, against
-  0.4 seconds or less for inputs up to 64 KiB. Under `rs-policy-v4` the decode layer adds about 0.4 to 1 second for 1 MiB of
-  base64 at that size, and a 1 MiB file built to produce the most decoded segments (base64 alphabet noise in short runs) is
-  estimated at 5.5 seconds with the two seed assets and 7 seconds with a registry of about 1,700 assets. The visitor upload
+  0.4 seconds or less for inputs up to 64 KiB. Under `rs-policy-v4` the decode layer adds about 0.4 to 4 seconds for 1 MiB of
+  base64 at that size, and a 1 MiB file built to produce the most decoded segments (base64 alphabet noise in 32 character runs) is
+  estimated at 9 seconds with the two seed assets and 12 seconds with a registry of about 1,700 assets. A scan under that load
+  uses about 65 MiB of memory per MiB of upload, so the upload cap is 1 MiB by default and cannot exceed 2 MiB; two uploads are
+  processed at a time and a third is refused at once with 503 and `Retry-After`. The visitor upload
   limit of 64 KiB bounds a visitor's worst case at a sixteenth of that. See the
   [scan time measurements](docs/detection-spec.md#scan-time-under-rs-policy-v4).
 * **One worker.** Rate limits, processing slots and audit ordering assume a single process.

@@ -46,7 +46,7 @@ allow ASCII alphanumeric plus spaces, periods, underscores, parentheses and hyph
 beginning with an alphanumeric character, maximum 120. Filenames do not affect hashes.
 
 The server counts received bytes, accepts at most the upload cap
-(`ROOTSENTINEL_MAX_UPLOAD_BYTES`, default 10 MiB; `/health` reports it as
+(`ROOTSENTINEL_MAX_UPLOAD_BYTES`, default 1 MiB, at most 2 MiB; `/health` reports it as
 `max_upload_bytes`), and checks Content-Length only for consistency after intake. JSON
 bodies are limited to 32 KiB. Intake has a 60-second limit. Private temporary bytes
 become one immutable memory buffer before evaluation, then the temporary handle is
@@ -125,6 +125,12 @@ Release response is octet-stream with generated attachment name, no-store and no
 Denials contain JSON, never file bytes: 401 authentication, 403 role/CSRF/origin, 404 unknown
 or unowned object, 409 blocked/stale/consumed/conflict, 410 newly detected expiry, 413 size,
 422 invalid schemas/UUIDs, 429 `TRANSFER_RATE_LIMIT` or `PENDING_TRANSFER_CAPACITY`, 503 infrastructure/audit/integrity/capacity.
+
+A capacity refusal is 503 with the code `SCAN_CAPACITY` (both intake slots are taken, or the registry lock could not be had
+within 15 seconds) or `TRANSFER_CAPACITY`, and the header `Retry-After: 5`. It is made before any work is recorded: no scan, no
+transfer, no audit event, and no visitor submission is charged. The one exception is a transfer whose second transaction
+(the scan itself) waits out the lock: its first transaction has already recorded the submission and its audit event, so the
+transfer ends in `ERROR` like any failed evaluation, and the response is the same 503.
 A prior terminal EXPIRED record returns 409 on subsequent release attempts. See generated
 [OpenAPI](openapi.json) for precise schemas and [transfer contract](transfer-spec.md).
 
