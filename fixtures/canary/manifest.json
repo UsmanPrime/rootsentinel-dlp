@@ -1,0 +1,15 @@
+{
+  "construction": "fixed ASCII text; the token is public synthetic test data, not a secret",
+  "expected": {
+    "outcome": "BLOCK",
+    "reason": "CANARY_TOKEN_MATCHED"
+  },
+  "file": "synthetic-canary-v1.txt",
+  "file_sha256": "49379e5d43af3a504d87dcc2906cf7b4d78e548abe11e774267d9e67988d537d",
+  "file_size": 202,
+  "hash_domain": "rootsentinel-canary-v1 followed by one zero byte",
+  "label": "synthetic-canary-sample",
+  "rule_set": "rs-policy-v3",
+  "token": "RSC1-JI5F6XUJIFQDG4KSGQCXWEFMIY",
+  "token_hash": "fc7a494c6b93cc09e386ab4b27316e33b1075704826c8e9f6f9ceb5d744eb952"
+}

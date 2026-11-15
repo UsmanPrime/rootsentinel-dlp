@@ -6,6 +6,7 @@ downloads and browser profiles stay external. Only sanitized evidence is saved.
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -185,6 +186,28 @@ def main():
             screenshot("cdc-blocked-transfer-desktop"); axe("content-defined blocked transfer"); passed("shifted copy BLOCKED by the content-defined profile; panel shows bytes and chunk counts per profile")
             lined = transfer("source_inserted", "BLOCKED"); assert lined["scan"]["decision"]["reason"] == "CDC_THRESHOLD_MET" and not lined["scan"]["detection"]["matches"]; passed("copy with an inserted line BLOCKED by the content-defined profile")
             assert transfer("benign", "ALLOWED")["scan"]["decision"]["reason"] == "NO_QUALIFYING_MATCH"; passed("benign input stays ALLOWED under rule set rs-policy-v2")
+            # Canary tokens (rule set rs-policy-v3). The administrator activates v3, creates a canary in the interface and downloads the
+            # decoy (a blob download under the enforced CSP). The token is shown once. The decoy's bytes are then blocked, until revoked.
+            visit("/policies"); page.get_by_role("button", name="Create policy version").click(); page.get_by_role("combobox", name="Rule set", exact=True).select_option("rs-policy-v3")
+            page.get_by_role("button", name="Confirm new version").click(); expect(page.get_by_text("is now active.", exact=False)).to_be_visible()
+            expect(page.get_by_text("Fixed blocks, content-defined chunks and canary tokens.", exact=False)).to_be_visible(); axe("policies rule set v3"); passed("administrator activates rule set rs-policy-v3 in the interface")
+            visit("/canaries"); expect(page.get_by_role("heading", name="Canary tokens", exact=True)).to_be_visible(); axe("canaries")
+            page.get_by_role("button", name="Create canary").click(); page.get_by_label("Label", exact=True).fill("bad label")
+            page.get_by_role("dialog").get_by_role("button", name="Create canary", exact=True).click(); expect(page.get_by_text("Spaces are not allowed.", exact=False)).to_be_visible()
+            page.get_by_label("Label", exact=True).fill("browser-decoy"); page.get_by_role("dialog").get_by_role("button", name="Create canary", exact=True).click()
+            token = page.get_by_label("Token", exact=True).input_value(); assert re.fullmatch(r"RSC1-[A-Z2-7]{26}", token), "token format"
+            expect(page.get_by_text("only time the token is shown", exact=False)).to_be_visible(); axe("canary created dialog")
+            with page.expect_download() as decoy:
+                page.get_by_role("button", name="Download decoy").click()
+            decoy_bytes = Path(decoy.value.path()).read_bytes(); assert token.encode() in decoy_bytes and decoy_bytes.isascii(); decoy.value.delete()
+            page.get_by_role("button", name="Done", exact=True).click()
+            expect(page.get_by_text("browser-decoy", exact=True)).to_be_visible(); assert token not in page.content() and token not in page.locator("body").inner_text(), "the token is gone once the dialog is closed"
+            visit("/canaries"); assert token not in page.content(); passed("canary created in the interface, token shown once, decoy downloaded under the CSP, token gone after")
+            hit = raw("/scans", decoy_bytes).json(); assert (hit["decision"]["outcome"], hit["decision"]["reason"]) == ("BLOCK", "CANARY_TOKEN_MATCHED"), hit["decision"]
+            assert token not in json.dumps(hit); passed("the decoy's bytes are BLOCKED with CANARY_TOKEN_MATCHED and the scan holds no token")
+            page.get_by_role("button", name="Revoke", exact=True).first.click(); expect(page.get_by_role("dialog")).to_contain_text("cannot be undone")
+            page.get_by_role("dialog").get_by_role("button", name="Revoke canary", exact=True).click(); expect(page.get_by_text("Revoked", exact=True).first).to_be_visible()
+            after = raw("/scans", decoy_bytes).json(); assert after["decision"]["outcome"] == "ALLOW", after["decision"]; passed("a revoked canary no longer blocks")
             # Exact route data and responsive behavior across all requested widths.
             routes = [("overview", "/"), ("gateway", "/transfers"), ("assets", "/assets"), ("integrity", f"/integrity?asset={protected['asset_id']}&version={protected['id']}"), ("incidents", "/incidents"), ("audit", "/audit"), ("policies", "/policies"), ("guide", "/guide")]
             for width in (320, 375, 768, 1024, 1440, 1920):

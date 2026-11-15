@@ -189,6 +189,9 @@ function TransferList() {
                 <option value="source_inserted">
                   Source sample with an inserted line
                 </option>
+                <option value="canary">
+                  Synthetic canary token (always blocked)
+                </option>
                 <option value="empty">Empty file</option>
               </select>
             </label>

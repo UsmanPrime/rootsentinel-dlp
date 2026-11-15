@@ -175,3 +175,17 @@ class PolicyDecision(Base):
     reason: Mapped[str] = mapped_column(String(40))
     qualifying_versions: Mapped[list] = mapped_column(JSON)
     __table_args__ = (CheckConstraint("outcome IN ('ALLOW','BLOCK','INDETERMINATE')", name="ck_outcome"),)
+
+
+class CanaryToken(Base):
+    """A registered honeytoken. Only SHA-256(domain || token) is stored; the token itself never is. A row is
+    append-only except that revoked_at may go from NULL to a time once (migration 0008 enforces it)."""
+    __tablename__ = "canary_tokens"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    label: Mapped[str] = mapped_column(String(64))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    synthetic: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    __table_args__ = (CheckConstraint("length(token_hash) = 64", name="ck_canary_hash_length"),)

@@ -1,12 +1,13 @@
 """Persist a complete evaluation atomically; failures cannot persist ALLOW."""
 from sqlalchemy import select
 
-from . import profiles
+from . import canaries, profiles
+from .canaries import CANARY_ID
 from .crypto import fingerprint_bytes
 from .detection import detect
 from .errors import DomainError
 from .models import MatchEvidence, PolicyDecision, ScanEvaluation
-from .policy import active_policy, evaluate, policy_view, profiles_for
+from .policy import DETECTORS, active_policy, evaluate, policy_view, profiles_for
 from .registry import lock_state
 from .schemas import DecisionView, DetectionView, MatchView, ProfileEvidence, ScanView
 
@@ -21,6 +22,9 @@ def run_scan(s, principal, filename, snapshot):
     # The policy's rule set names the profiles to evaluate. rs-policy-v1 evaluates the fixed profile only.
     detection = detect(s, fp, state.revision)
     detection = profiles.extend(s, snapshot.data, detection, profiles_for(policy.rule_set))
+    # Detectors that read the upload alone (rs-policy-v3: canary tokens). Their evidence is stored with the scan.
+    if CANARY_ID in DETECTORS.get(policy.rule_set, ()):
+        detection = canaries.extend(s, snapshot.data, detection)
     decision = evaluate(detection, policy_view(policy))
     additional = [e.model_dump(mode="json") for e in detection.profiles if e.profile_id != profiles.FIXED_ID]
     scan = ScanEvaluation(actor_id=principal.id, filename=filename, snapshot_id=snapshot.id,

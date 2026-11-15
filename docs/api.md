@@ -190,3 +190,19 @@ How to verify a head and a proof is in the [cryptographic specification](cryptog
 unless stated: `VISITOR_RATE_LIMIT`, `VISITOR_CAPACITY`, `VISITOR_DAILY_CAP`, `VISITOR_AUDIT_BUDGET`,
 `VISITOR_SCAN_CAP`, `VISITOR_RELEASE_CAP`; `VISITOR_SESSION_ENDED` is 401. The full list of routes a visitor may call,
 the caps and the audit arithmetic are in [visitor mode](visitor-mode.md).
+
+## Canary token routes
+
+Described in [canary tokens](canary-tokens.md). All three routes need a session. Visitors are refused by the default-deny
+allowlist (403, nothing audited). Every response is `Cache-Control: no-store`.
+
+| Route | Access | Behaviour |
+|---|---|---|
+| `POST /canaries` | ADMIN | Body `{"label": "..."}` with a label of 1 to 64 characters from `A-Z a-z 0-9 . _ -` that does not contain `RSC1` in any case (otherwise 422). Returns 201 with `id`, `label`, `created_at`, `revoked_at`, `synthetic`, and, **this once**, `token` and `decoy` (plain-text decoy document with the token embedded). Audits `CANARY_CREATED` with the label. `CANARY_LIMIT` (409) when 200 canaries exist |
+| `GET /canaries` | ADMIN, ANALYST | `{"items": [...]}` with `id`, `label`, `created_at`, `revoked_at` and `synthetic` for each canary. Never a token and never a hash |
+| `POST /canaries/{canary_id}/revoke` | ADMIN | Idempotent. Returns the canary. The first call sets `revoked_at` and audits `CANARY_REVOKED` with the label. A repeat changes nothing and writes no event. An unknown id answers 404 |
+
+A scan under rule set `rs-policy-v3` can return the decision reason `CANARY_TOKEN_MATCHED`. The scan's
+`detection.profiles` then has an entry with `profile_id: "rs-canary-v1"`. For that profile `asset_id` and `version_id`
+both hold the canary id, `matched_chunks` is the number of occurrences, and `intervals` are the byte offsets of up to
+the first 100 occurrences. The token and its hash never appear. `POST /policies` accepts `rule_set: "rs-policy-v3"`.

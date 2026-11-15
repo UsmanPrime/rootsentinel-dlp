@@ -147,8 +147,38 @@ when a visitor account exists.
 | `sessions.last_seen_at` | nullable; written for visitor sessions at most once per 60 s |
 | Table `visitor_sessions` | `session_id` (primary key, not a foreign key), `user_id` (foreign key, unique), `created_at` (indexed), `expires_at`, `submissions_used`, `release_attempts_used`, `ended_at` |
 | `assets.synthetic` | boolean, default false. The two seed labels are set by the migration and by bootstrap |
-| `audit_events.actor_id` | nullable, indexed. Written on new events only (a backfill would be an UPDATE, which the append-only trigger forbids). It is outside the HMAC'd bytes; integrity verification checks that a non-null value equals the actor inside the payload |
+| `audit_events.actor_id` | nullable, indexed. Equal to the actor inside the payload, null only when the payload has none. Migration 0007 filled it for older events and added the binding `ck_audit_actor_bound` (a CHECK on PostgreSQL, triggers on SQLite). It is outside the HMAC'd bytes. See the actor binding section of [audit-spec.md](audit-spec.md) |
 
 A test upgrades a populated 0005 database and asserts that every foreign key, every index and every trigger, the
 append-only UPDATE and DELETE triggers included, is still present, that `UNIQUE(username)` survives and that rows are
 unchanged.
+
+## Migration 0007: audit actor binding
+
+Follows `0006`. It changes no existing row except to fill `audit_events.actor_id` where it is NULL, and it adds one
+constraint. The column is in neither the MAC input nor a transparency leaf, so no MAC, leaf, root or proof changes.
+
+| Step | Definition |
+|---|---|
+| Read | Every row's payload is read with a parser inside the migration file (`json.loads`, a dict with an `actor_id` key whose value is null or a lowercase canonical UUID). The migration imports no application code |
+| Refuse | A payload that cannot be read, or a row whose column already names a different actor, stops the upgrade with the event sequence number. Nothing is overwritten or guessed |
+| Fill | Only rows with a NULL column, only from their payload. The append-only trigger is disabled by name for that one statement and enabled again before the commit (PostgreSQL: `ALTER TABLE ... DISABLE TRIGGER immutable_audit_events`, never `ALL`; SQLite: the update trigger is dropped and recreated from its stored definition) |
+| Bind | PostgreSQL: CHECK `ck_audit_actor_bound` (`actor_id IS NOT DISTINCT FROM (canonical::jsonb ->> 'actor_id')`). SQLite: triggers `ck_audit_actor_bound_insert` and `ck_audit_actor_bound_update` that compare with `IS NOT` |
+| Downgrade | Drops the binding only and keeps the filled values |
+
+Tests cover the backfill, an unsound row aborting the upgrade with the table unchanged, the database refusing a
+mismatched or NULL actor in both directions, the append-only triggers still holding, a downgrade and upgrade round trip,
+an empty database, and byte equality of the stored heads, the root and every inclusion proof before and after.
+
+## Migration 0008: canary tokens
+
+Follows `0007`. One table and its guard. No existing table changes: the evidence of a match is stored in
+`scan_evaluations.profiles`, and `policy_versions` already carries `rule_set` and `cdc_threshold`.
+
+| Change | Definition |
+|---|---|
+| Table `canary_tokens` | `id` (primary key), `label` (up to 64 characters), `token_hash` (64 hex characters, unique), `synthetic` (boolean, default false), `created_by` (foreign key to `users.id`), `created_at`, `revoked_at` (nullable). There is no plaintext column |
+| Guard | An UPDATE is allowed only when `revoked_at` goes from NULL to a value and every other column is unchanged. Any other UPDATE and every DELETE is rejected. PostgreSQL: function and trigger `canary_tokens_guard`. SQLite: triggers `canary_tokens_revoke_only` and `canary_tokens_no_delete` |
+| Check | `ck_canary_hash_length`: `length(token_hash) = 64` |
+
+The downgrade drops the table and with it the registered hashes, so it is for disposable test databases.

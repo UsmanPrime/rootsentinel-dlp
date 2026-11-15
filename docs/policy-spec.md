@@ -19,6 +19,7 @@ for, so an earlier policy is always judged by its own rules.
 |---|---|---|
 | `rs-policy-v1` | `rs-fixed-sha256-v1` | `threshold`, `block_enabled` |
 | `rs-policy-v2` | `rs-fixed-sha256-v1` and `rs-cdc-gear-v1` | `threshold`, `block_enabled`, `cdc_threshold` |
+| `rs-policy-v3` | `rs-fixed-sha256-v1`, `rs-cdc-gear-v1` and the canary check `rs-canary-v1` | `threshold`, `block_enabled`, `cdc_threshold` |
 
 `rs-policy-v1` is the evaluation described below as it always was. Its behaviour, its tests and the
 cost of a scan under it are unchanged: the content-defined profile is not computed and its table is not
@@ -48,12 +49,60 @@ under v2 for the same reason. `qualifying_versions` lists the versions that met 
 `block_enabled: false` switches off both partial rules; an exact file still blocks. Missing profile
 evidence is never read as "no match".
 
+### rs-policy-v3
+
+`rs-policy-v3` is the `rs-policy-v2` rules with one rule in front: the canary token rule. It evaluates the same two
+asset profiles, reads `threshold`, `block_enabled` and `cdc_threshold` as v2 does, and also checks the content for
+registered canary tokens (see [canary-tokens](#canary-tokens-rs-canary-v1) below).
+
+| Priority | Condition | Result / reason |
+|---|---|---|
+| 1 | As above, and also: the canary evidence is missing | INDETERMINATE, `release_authorized: false` |
+| 2 | At least one registered, active canary token occurs in the content | BLOCK / `CANARY_TOKEN_MATCHED` |
+| 3 | The rs-policy-v2 rules, in their own order, decide | As in rs-policy-v2 |
+
+The canary rule ignores `block_enabled` and every threshold. A policy with block matching switched off still blocks a
+canary, and no role can bypass it: the same release rules apply as for any BLOCK, so a canary BLOCK never delivers.
+`qualifying_versions` keeps its meaning, the protected asset versions that qualified under the v2 rules, and is empty
+when none did. The decision does not say which canary fired: the canary ids are in the scan's profile evidence
+(profile `rs-canary-v1`), and the chained `DECISION_BLOCKED` event records `reason: CANARY_TOKEN_MATCHED`, so the fact that a canary
+fired is covered by the HMAC chain even though the ids are not. Other rules' results stay visible in the existing match
+and profile evidence. v1 and v2 decisions are byte for byte what they were, and neither looks at canaries.
+
+### Canary tokens (rs-canary-v1)
+
+A canary token is a unique marker planted in a decoy document. Its format is `RSC1-` followed by 26 characters of
+RFC 4648 base32 (uppercase, no padding) of 128 bits from the operating system's secure generator (the `secrets`
+module). The service stores only `H = SHA-256(b"rootsentinel-canary-v1\x00" + token)`. The token is shown once, at
+creation, together with a plain-text decoy document. It is never stored, logged, audited or returned again.
+
+Detection reads the whole content, not chunks, so no chunk boundary can split a token. One bytes regular
+expression finds candidates, each candidate is hashed, and the hashes are looked up among the active (not revoked)
+registered hashes. A candidate that is well formed but unregistered, or revoked, does not match. At most 10,000 distinct
+candidates are examined in one upload; more makes the scan INDETERMINATE (`EVIDENCE_LIMIT`), never ALLOW. The stored
+evidence of a match holds the canary id (in the fields `asset_id` and `version_id` of the existing match shape) and
+the byte offsets of up to 100 occurrences, with the true count in `matched_chunks`. It never holds the token or its hash.
+
+Visitor scans check only the synthetic canary (`synthetic: true`), so an upload by a visitor can never reveal whether a
+real token is registered: a real token and an unregistered one look the same to a visitor.
+
+### How rs-policy-v3 becomes active
+
+The same two ways as v2. An administrator chooses it in "Create policy version" or through `POST /api/v1/policies`. On
+the hosted demo, `python -m app.bootstrap` activates it after v2, once, as the next policy version with the system
+identity as its actor and the previous thresholds, and appends `POLICY_CHANGED`. It does so only while the active policy
+is policy number 2, written by the bootstrap's own system identity with rule set `rs-policy-v2`. A fresh deployment
+therefore ends on policy 3 (the migration's 1, then 2, then 3). The live deployment, which is on policy 2, gains policy 3
+and exactly one `POLICY_CHANGED` event. A policy written by an administrator is never overridden. An administrator can
+still choose an older rule set in a new policy version; that is an audited, ordinary policy change, and the canary rule
+applies only while a v3 policy is active.
+
 ### Thresholds
 
 | Field | Default | Meaning |
 |---|---|---|
 | `threshold` | 1,024 | Fixed-block matched bytes per asset version. One whole block |
-| `cdc_threshold` | 2,048 | Content-defined matched bytes per asset version. Set only under `rs-policy-v2`; null under `rs-policy-v1` |
+| `cdc_threshold` | 2,048 | Content-defined matched bytes per asset version. Set under `rs-policy-v2` and `rs-policy-v3`; null under `rs-policy-v1` |
 
 The default `cdc_threshold` is deliberately conservative: it equals the profile's normal chunk size and
 twice the fixed default, so one chunk below the normal size never blocks on its own. With it, every

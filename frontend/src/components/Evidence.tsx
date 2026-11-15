@@ -5,6 +5,7 @@ import { Hash, Status } from "./ui";
 import { CoverageBar } from "./CoverageBar";
 import {
   CDC_PROFILE,
+  canaryMatches,
   coverageShare,
   matchedBlockCount,
   profileEvidence,
@@ -14,6 +15,7 @@ import { useSession } from "../lib/session";
 export function Evidence({ scan }: { scan: ScanView }) {
   const { auth } = useSession();
   const privileged = auth!.user.role !== "EMPLOYEE";
+  const canary = canaryMatches(scan);
   // Present only when the policy that judged this scan evaluated the content-defined profile.
   const content = profileEvidence(scan).find(
     (profile) => profile.profile_id === CDC_PROFILE,
@@ -49,6 +51,24 @@ export function Evidence({ scan }: { scan: ScanView }) {
       </div>
       <Hash value={scan.detection.manifest.file_sha256} />
       <Hash label="Merkle root" value={scan.detection.manifest.merkle_root} />
+      {canary.length > 0 && (
+        <>
+          <h3>
+            Canary token matches <span className="count">{canary.length}</span>
+          </h3>
+          <ul className="profile-list">
+            {canary.map((match) => (
+              <li key={match.asset_id}>
+                Canary <code>{short(match.asset_id)}</code> found{" "}
+                {match.matched_chunks} time
+                {match.matched_chunks === 1 ? "" : "s"}, first at byte{" "}
+                {match.intervals[0]?.[0].toLocaleString() ?? "unknown"}. The
+                token is never stored or shown.
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       <h3>
         Fixed-block matches{" "}
         <span className="count">{scan.detection.matches.length}</span>

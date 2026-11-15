@@ -186,3 +186,20 @@ it says nothing about what happened outside the gateway.
 | Session abuse (fixation, role change) | server issued tokens, no role change route, kill switch ends live sessions | none beyond the normal session model |
 | Flood of entries | per address and global caps, 429 before any database work for the per address limit | the per address limit is in memory and resets on restart; the database caps do not |
 | Idle cost | no timer; cleanup is lazy and bounded; an idle process makes no database call | none |
+
+## Canary tokens (delta)
+
+What canary tokens (rule set `rs-policy-v3`) add to the gateway, and what they do not. Behaviour is in
+[canary tokens](canary-tokens.md) and the [policy specification](policy-spec.md#rs-policy-v3).
+
+| Threat | Control (test) | Residual risk |
+|---|---|---|
+| A decoy's content leaves through the gateway | Any registered, active token in the whole content blocks, whatever the thresholds or the partial matching switch (`test_a_registered_token_blocks_wherever_it_sits`, `test_the_canary_rule_ignores_block_enabled_and_keeps_the_meaning_of_qualifying_versions`) | Only plain text is found, and only when the policy is `rs-policy-v3` |
+| A token is split across a chunk boundary to avoid detection | The whole content is searched, not chunks (`test_a_token_that_straddles_a_content_defined_chunk_boundary_is_found`) | None for contiguous text |
+| The service leaks the token | Only a domain separated SHA-256 is stored; the token is shown once; no table, audit payload, log line or scan evidence holds it (`test_create_shows_the_token_once_and_never_returns_it_again`, `test_the_decoy_itself_blocks_and_the_evidence_holds_no_token_and_no_hash`) | The operator who creates a canary holds the token and the decoy |
+| A token is written into the audit trail through the label | Labels allow `A-Za-z0-9._-` only and refuse `RSC1` in any case (`test_label_rules`, `test_the_token_cannot_reach_an_audit_event_through_the_label`) | None known |
+| A visitor learns which tokens are registered | Visitor scans check only the synthetic canary; a real token and an unregistered one give the same answer (`test_a_visitor_matches_only_the_synthetic_canary`) | The synthetic token is public by design |
+| A canary block is released or bypassed | The block follows the normal BLOCK path: no release, no role bypass, an incident of severity HIGH (`test_a_canary_block_never_delivers_and_admins_have_no_bypass`) | An administrator can choose an older rule set in a new, audited policy version |
+| A canary is edited or removed to hide a hit | Append-only except one revocation: the trigger allows only `revoked_at` NULL to a value with every other column unchanged, and refuses deletes (`test_table_has_no_plaintext_column_and_is_revoke_only`) | A database owner can drop the trigger, as with every append-only table |
+| A flood of look-alike strings exhausts the scan | At most 10,000 distinct candidates per upload, then INDETERMINATE (`test_too_many_candidates_fail_closed`); the scan time added is about 0.3 ms per MiB | None added |
+| Re-encoding, compression, retyping, screenshots | Not controlled. Documented in the limitations of [canary tokens](canary-tokens.md#limitations) | Content in UTF-16, base64 or archives passes. Decoding base64 is planned for detection Tier 3 |

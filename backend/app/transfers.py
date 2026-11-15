@@ -118,10 +118,13 @@ class Gateway:
                 if target == "ALLOWED":
                     self.note_due(t.expires_at)  # under the registry lock; a rollback only costs one early pass
                 self.audit.append(s, "SCAN_COMPLETED", actor.id, t.id, scan_id=scan.id)
-                self.audit.append(s, "DECISION_" + target if target != "ERROR" else "TRANSFER_ERROR", actor.id, t.id,
-                    scan_id=scan.id, policy_id=scan.policy_id, registry_revision=scan.detection.registry_revision,
+                details = dict(scan_id=scan.id, policy_id=scan.policy_id, registry_revision=scan.detection.registry_revision,
                     digest=digest, size=len(snapshot.data), state=target,
                     expires=t.expires_at.isoformat(timespec="microseconds").replace("+00:00", "Z"))
+                if scan.decision.reason == "CANARY_TOKEN_MATCHED":
+                    # The chained event records that a canary fired (the ids are in the stored scan evidence).
+                    details["reason"] = scan.decision.reason
+                self.audit.append(s, "DECISION_" + target if target != "ERROR" else "TRANSFER_ERROR", actor.id, t.id, **details)
                 if target == "BLOCKED":
                     create_incident(s, t, scan, self.audit)
                 result = self.view(s, actor, identifier)

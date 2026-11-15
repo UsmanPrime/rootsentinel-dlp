@@ -37,7 +37,7 @@ class AuthView(Schema):
     visitor: VisitorInfo | None = None
 
 
-RuleSet = Literal["rs-policy-v1", "rs-policy-v2"]
+RuleSet = Literal["rs-policy-v1", "rs-policy-v2", "rs-policy-v3"]
 
 
 class PolicyInput(Schema):
@@ -46,7 +46,7 @@ class PolicyInput(Schema):
     expected_version: str
     # Omitted: the new version keeps the rule set of the policy it replaces.
     rule_set: RuleSet | None = None
-    # Only with rs-policy-v2. Omitted: the previous value, or the documented default.
+    # Only with rs-policy-v2 and rs-policy-v3. Omitted: the previous value, or the documented default.
     cdc_threshold: int | None = Field(default=None, ge=1, le=10485760, strict=True)
 
 
