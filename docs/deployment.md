@@ -178,9 +178,11 @@ subdomains) is added only when hosted. See [frontend](frontend.md#content-securi
   the image; every other asset needs a new version. And while the migration's own policy 1 is still active, bootstrap activates
   policy rule set `rs-policy-v2` (`policy: rule set rs-policy-v2 activated`). It also registers the public synthetic canary
   (`canary: synthetic sample registered=True`), and while the active policy is policy 2 written by its own system identity, it
-  activates `rs-policy-v3` (`policy: rule set rs-policy-v3 activated`). A fresh database therefore ends on policy 3. A database that
-  is already on policy 2 gains policy 3 and one `POLICY_CHANGED` event on the first start of the new version. After that the rule
-  set is the administrators' choice on the Policies page and no restart changes it. These steps make database calls only
+  activates `rs-policy-v3` (`policy: rule set rs-policy-v3 activated`), and while the active policy is policy 3 written by that
+  identity, it activates `rs-policy-v4` (`policy: rule set rs-policy-v4 activated`). A fresh database therefore ends on policy 4. A
+  database that is already on policy 2 gains policies 3 and 4, one `POLICY_CHANGED` event each, and the synthetic canary's
+  `CANARY_CREATED` event: three audit events in all, on the first start of the new version. No migration is involved. After that the
+  rule set is the administrators' choice on the Policies page and no restart changes it. These steps make database calls only
   during startup.
 
 ### What you must do yourself (checklist)

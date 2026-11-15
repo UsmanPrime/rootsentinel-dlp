@@ -20,6 +20,7 @@ for, so an earlier policy is always judged by its own rules.
 | `rs-policy-v1` | `rs-fixed-sha256-v1` | `threshold`, `block_enabled` |
 | `rs-policy-v2` | `rs-fixed-sha256-v1` and `rs-cdc-gear-v1` | `threshold`, `block_enabled`, `cdc_threshold` |
 | `rs-policy-v3` | `rs-fixed-sha256-v1`, `rs-cdc-gear-v1` and the canary check `rs-canary-v1` | `threshold`, `block_enabled`, `cdc_threshold` |
+| `rs-policy-v4` | The same as v3, also on every base64 decoded segment of the upload | `threshold`, `block_enabled`, `cdc_threshold` |
 
 `rs-policy-v1` is the evaluation described below as it always was. Its behaviour, its tests and the
 cost of a scan under it are unchanged: the content-defined profile is not computed and its table is not
@@ -97,12 +98,47 @@ and exactly one `POLICY_CHANGED` event. A policy written by an administrator is 
 still choose an older rule set in a new policy version; that is an audited, ordinary policy change, and the canary rule
 applies only while a v3 policy is active.
 
+### rs-policy-v4
+
+`rs-policy-v4` runs the `rs-policy-v3` rules on the upload exactly as before, and then the same rules on everything
+decoded from it as base64 (see [detection](detection-spec.md#base64-decode-layer-rs-policy-v4)). It reads `threshold`,
+`block_enabled` and `cdc_threshold` as v3 does.
+
+| Priority | Condition | Result / reason |
+|---|---|---|
+| 1 | The rescan context is missing | INDETERMINATE, `release_authorized: false`. The rule set never decides on the upload alone |
+| 2 | A registered, active canary token occurs in the upload or in any decoded segment | BLOCK / `CANARY_TOKEN_MATCHED`. Ignores `block_enabled` and every threshold |
+| 3 | The upload, then a single decoded segment, then a depth aggregate qualifies under the v3 rules | BLOCK, with that layer's v3 reason (`EXACT_PROTECTED_FILE`, `BLOCK_THRESHOLD_MET` or `CDC_THRESHOLD_MET`) |
+| 4 | The decoder's size bound was exceeded and nothing blocked | BLOCK / `RESCAN_LIMIT_EXCEEDED`. Ignores `block_enabled`. Never ALLOW for content that was not fully scanned |
+| 5 | Otherwise | ALLOW / `NO_QUALIFYING_MATCH` |
+
+Each layer is held to the v3 thresholds on its own. A depth aggregate is the combination of the matches of all runs at one
+depth per protected asset version, judged by the same rules; it is how a file split into pieces below a threshold and
+encoded piece by piece is caught. Matched bytes are never added between the upload and a decoded layer, or between
+depths. The count is the one v3 uses on plain content: the bytes of the submitted data that matched, with repeated
+occurrences counted each time. `qualifying_versions` is the sorted union over every qualifying layer. The reason is the
+inner rule's, so a decoded exact copy reports `EXACT_PROTECTED_FILE`; the evidence entries with an `encoding` field show
+that it was found in base64, where, and how deep. The chained decision event is the same as for plain content, and records
+the reason but nothing about the encoding. Visitor scans match decoded segments against the synthetic assets and the
+synthetic canary only. v1, v2 and v3 decisions and evidence are byte for byte what they were: none of them decodes
+anything, and the new `encoding` field is left out of an entry that does not have it.
+
+### How rs-policy-v4 becomes active
+
+The same two ways as before. On the hosted demo, `python -m app.bootstrap` activates it after v3, once, as the next policy
+version with the system identity as its actor and the previous thresholds, and appends `POLICY_CHANGED`. It does so only
+while the active policy is policy number 3, written by the bootstrap's own system identity with rule set `rs-policy-v3`. A
+fresh deployment therefore ends on policy 4 (the migration's 1, then 2, 3 and 4), and the deployment that is on policy 2
+gains policies 3 and 4 in one start, with one `POLICY_CHANGED` event each. A policy written by an administrator is never
+overridden. No migration is involved: the rule set is a string of the existing policy table and the evidence is stored in
+the existing scan evidence column.
+
 ### Thresholds
 
 | Field | Default | Meaning |
 |---|---|---|
 | `threshold` | 1,024 | Fixed-block matched bytes per asset version. One whole block |
-| `cdc_threshold` | 2,048 | Content-defined matched bytes per asset version. Set under `rs-policy-v2` and `rs-policy-v3`; null under `rs-policy-v1` |
+| `cdc_threshold` | 2,048 | Content-defined matched bytes per asset version. Set under `rs-policy-v2`, `rs-policy-v3` and `rs-policy-v4`; null under `rs-policy-v1` |
 
 The default `cdc_threshold` is deliberately conservative: it equals the profile's normal chunk size and
 twice the fixed default, so one chunk below the normal size never blocks on its own. With it, every

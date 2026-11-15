@@ -11,6 +11,7 @@ it: upload, snapshot, both fingerprints, lookups, decision and persistence.
 The password comes from a one-line file outside the repository and is never printed.
 """
 import argparse
+import base64
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -40,6 +41,27 @@ def inputs(size: int) -> dict[str, bytes]:
     return {"unrelated": stream(size), "shifted_copy": copy + stream(size - len(copy))}
 
 
+def encoded_inputs() -> dict[str, bytes]:
+    """Inputs of about 1 MiB for the base64 layer of rs-policy-v4, all synthetic and deterministic:
+
+    base64_full     one MIME wrapped base64 run covering the whole file (decoded and matched as a single layer)
+    base64_noise    base64-alphabet noise cut into runs of 35 characters, the most decodable runs per byte (four
+                    alignment variants each); none decodes to anything that matches
+    pieces_1500     1,500 distinct 400-byte slices of the synthetic source sample, each encoded on its own, and the
+                    seven fixed blocks of that sample (which do match), padded with unrelated text"""
+    size = 1048576
+    full = base64.encodebytes(stream(57 * 13617))
+    alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    noise = bytes(alphabet[b % 64] for b in stream(size))
+    runs = b" ".join(noise[i:i + 35] for i in range(0, size, 35))[:size]
+    source = source_sample()
+    pieces = [base64.b64encode(source[offset:offset + 400]) for offset in range(0, 1500)]
+    pieces += [base64.b64encode(source[i:i + 1024]) for i in range(0, len(source), 1024)]
+    joined = b"\n".join(pieces) + b"\n"
+    filler = size - len(joined)
+    return {"base64_full": full, "base64_noise": runs, "pieces_1500": joined + (b"unrelated text. " * (filler // 16 + 1))[:filler]}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
@@ -49,6 +71,7 @@ def main(argv=None) -> int:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--gate-bytes", type=int, default=65536, help="inputs up to this size must stay under --gate-seconds")
     parser.add_argument("--gate-seconds", type=float, default=3.0)
+    parser.add_argument("--encoded", action="store_true", help="also time the 1 MiB base64 inputs of rs-policy-v4")
     parser.add_argument("--out", type=Path, help="write the JSON result here (outside the repository)")
     args = parser.parse_args(argv)
     gateway = Gateway(args.base_url, args.origin or args.base_url)
@@ -62,26 +85,28 @@ def main(argv=None) -> int:
     _, _, policy = gateway.json("GET", "/api/v1/policies/active")
     result = {"policy": {k: policy.get(k) for k in ("number", "rule_set", "threshold", "cdc_threshold")}, "runs": args.runs, "rows": []}
     worst_gated = 0.0
-    for size in SIZES:
-        for name, data in inputs(size).items():
-            times, last = [], None
-            for _ in range(args.runs):
-                started = time.perf_counter()
-                status, _, last = gateway.json("POST", f"/api/v1/scans?filename={name}.bin", body=data,
-                                               extra={"Content-Type": "application/octet-stream"}, timeout=300)
-                times.append(time.perf_counter() - started)
-                if status != 201:
-                    print(f"scan of {name} ({size} bytes) failed with status {status}", file=sys.stderr)
-                    return 2
-            evidence = {e["profile_id"]: (e["chunk_count"], max((m["matched_bytes"] for m in e["matches"]), default=0))
-                        for e in last["detection"].get("profiles", [])}
-            row = {"input": name, "bytes": size, "median_s": round(statistics.median(times), 3), "max_s": round(max(times), 3),
-                   "outcome": last["decision"]["outcome"], "reason": last["decision"]["reason"],
-                   "profiles": {k: {"chunks": v[0], "largest_match_bytes": v[1]} for k, v in evidence.items()}}
-            result["rows"].append(row)
-            if size <= args.gate_bytes:
-                worst_gated = max(worst_gated, max(times))
-            print(f"{name:13} {size:8d} B  median {row['median_s']:7.3f} s  max {row['max_s']:7.3f} s  {row['outcome']} {row['reason']}")
+    cases = [(size, name, data) for size in SIZES for name, data in inputs(size).items()]
+    if args.encoded:
+        cases += [(len(data), name, data) for name, data in encoded_inputs().items()]
+    for size, name, data in cases:
+        times, last = [], None
+        for _ in range(args.runs):
+            started = time.perf_counter()
+            status, _, last = gateway.json("POST", f"/api/v1/scans?filename={name}.bin", body=data,
+                                           extra={"Content-Type": "application/octet-stream"}, timeout=300)
+            times.append(time.perf_counter() - started)
+            if status != 201:
+                print(f"scan of {name} ({size} bytes) failed with status {status}", file=sys.stderr)
+                return 2
+        evidence = {e["profile_id"]: (e["chunk_count"], max((m["matched_bytes"] for m in e["matches"]), default=0))
+                    for e in last["detection"].get("profiles", []) if "encoding" not in e}
+        row = {"input": name, "bytes": size, "median_s": round(statistics.median(times), 3), "max_s": round(max(times), 3),
+               "outcome": last["decision"]["outcome"], "reason": last["decision"]["reason"],
+               "profiles": {k: {"chunks": v[0], "largest_match_bytes": v[1]} for k, v in evidence.items()}}
+        result["rows"].append(row)
+        if size <= args.gate_bytes:
+            worst_gated = max(worst_gated, max(times))
+        print(f"{name:13} {size:8d} B  median {row['median_s']:7.3f} s  max {row['max_s']:7.3f} s  {row['outcome']} {row['reason']}")
     result["gate"] = {"bytes": args.gate_bytes, "seconds": args.gate_seconds, "worst_s": round(worst_gated, 3), "pass": worst_gated < args.gate_seconds}
     print(f"gate: inputs up to {args.gate_bytes} B under {args.gate_seconds} s: worst {worst_gated:.3f} s: {'PASS' if result['gate']['pass'] else 'FAIL'}")
     if args.out:
