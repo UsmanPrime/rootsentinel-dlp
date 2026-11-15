@@ -31,6 +31,52 @@ Every push to `main` deploys, restarts the service, loses the audit checkpoints 
 `DELIVERY_UNKNOWN`. From 29 November to 20 December `main` does not move, except for an urgent fix. An urgent fix goes through
 the full checks first, and the smoke test runs after the deploy. Finished work waits on the `integration` branch.
 
+## Verify every deploy
+
+A push to `main` starts a deploy only after the checks pass (the service uses the check-gated auto-deploy trigger). A started
+deploy can still fail, and the old version keeps serving while it does. After every move of `main`:
+
+1. Open the service in the Render dashboard and read Events and Deploys. Confirm there is a deploy for the new commit and that it
+   reached "Your service is live".
+2. Request `/health` and compare `commit` with the commit that was pushed. The old commit id after a push means the new deploy
+   did not go live.
+3. If no deploy was started, use Manual Deploy, then Deploy latest commit, once.
+
+Secret files apply only to deploys that start after they are saved. The 06B milestone showed this. Auto-deploy fired for the
+new commit, but the container exited with status 1 because the transparency signing key had been added as an environment
+variable instead of a secret file. The startup check refused to start without the key, which is the intended behaviour, and
+the previous version stayed live. Saving the key as the secret file `transparency-key.json` started a new deploy that went
+live. Secret files and the environment variables below are different settings, so check the right list.
+
+## Visitor mode
+
+Visitor mode lets a grader enter without an account and scan synthetic fixtures only. It is off unless
+`ROOTSENTINEL_VISITOR_MODE_ENABLED` is exactly `true`. `/health` reports `visitor_mode` and `visitor_upload_bytes`.
+
+| Variable | Default | Allowed range | Limits |
+|---|---|---|---|
+| `ROOTSENTINEL_VISITOR_ENTRIES_PER_IP_HOUR` | 6 | 1 to 60 | Visitor entries per client address per hour |
+| `ROOTSENTINEL_VISITOR_MAX_CONCURRENT` | 10 | 1 to 50 | Visitor sessions open at once |
+| `ROOTSENTINEL_VISITOR_SESSIONS_PER_DAY` | 30 | 1 to 200 | Visitor sessions started per day |
+| `ROOTSENTINEL_VISITOR_SCANS_PER_SESSION` | 3 | 1 to 10 | Scans in one visitor session |
+| `ROOTSENTINEL_VISITOR_UPLOAD_BYTES` | 65536 | 1024 to 262144 | Size of one visitor upload |
+| `ROOTSENTINEL_VISITOR_AUDIT_CEILING` | 14000 | 1000 to 18000 | Audit sequence at which new visitor sessions stop |
+
+A visitor session ends 30 minutes after entry and after 10 minutes without a request. A value outside its range stops the
+service at startup.
+
+**Audit ceiling.** The audit stream holds at most 20000 events. At 14000 new visitor sessions and visitor scans are refused
+with `VISITOR_AUDIT_BUDGET` (429), so that real accounts keep the last 6000. The smoke test prints the audit sequence for an
+analyst account. The tree head size on the visitor audit page can be lower, because the head is signed after the events it
+covers. To raise the ceiling, change `ROOTSENTINEL_VISITOR_AUDIT_CEILING` in the service environment, keep it below 18000 and
+save, which restarts the service. Check the sequence again afterwards.
+
+**Turning visitor mode off.** Set `ROOTSENTINEL_VISITOR_MODE_ENABLED` to `false` (or remove it) and save. The service restarts,
+visitor entry answers 404 and requests from existing visitor sessions answer 401.
+
+**Known limitation.** A visitor's most recent events can be newer than the signed tree head, so a few of them have no
+inclusion proof until the next head is signed. This is expected and not an error.
+
 ## Before a live demo
 
 1. Open `https://rootsentinel-dlp.onrender.com` in a browser and wait for the sign-in page.
