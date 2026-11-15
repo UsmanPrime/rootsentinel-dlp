@@ -11,12 +11,13 @@ from .schemas import DecisionView, DetectionView, PolicyInput, PolicyView
 RULE_SET_V1 = "rs-policy-v1"
 RULE_SET_V2 = "rs-policy-v2"
 RULE_SET_V3 = "rs-policy-v3"
+RULE_SET_V4 = "rs-policy-v4"
 RULE_SETS = {RULE_SET_V1: (profiles.FIXED_ID,), RULE_SET_V2: (profiles.FIXED_ID, profiles.CDC_ID),
-             RULE_SET_V3: (profiles.FIXED_ID, profiles.CDC_ID)}
+             RULE_SET_V3: (profiles.FIXED_ID, profiles.CDC_ID), RULE_SET_V4: (profiles.FIXED_ID, profiles.CDC_ID)}
 # Rule sets that evaluate the content-defined profile and so carry a cdc_threshold.
-CDC_RULE_SETS = (RULE_SET_V2, RULE_SET_V3)
+CDC_RULE_SETS = (RULE_SET_V2, RULE_SET_V3, RULE_SET_V4)
 # Detectors that look at the upload alone (no asset fingerprints). rs-policy-v3 adds the canary token check.
-DETECTORS = {RULE_SET_V3: (CANARY_ID,)}
+DETECTORS = {RULE_SET_V3: (CANARY_ID,), RULE_SET_V4: (CANARY_ID,)}
 # The nominal average chunk size and twice the fixed profile's default threshold: no chunk below the normal
 # size blocks on its own. A starting value, to be tuned by the detection evaluation.
 DEFAULT_CDC_THRESHOLD = 2048
@@ -46,9 +47,11 @@ def active_policy(s, state):
     return policy
 
 
-def evaluate(detection: DetectionView | None, policy: PolicyView | None, *, authorized=True) -> DecisionView:
+def evaluate(detection: DetectionView | None, policy: PolicyView | None, *, authorized=True, rescan=None) -> DecisionView:
     if not authorized or detection is None or policy is None or not 1 <= policy.threshold <= 10485760:
         return DecisionView(outcome="INDETERMINATE", reason="INVALID_EVALUATION_CONTEXT", qualifying_versions=[])
+    if policy.rule_set == RULE_SET_V4:
+        return evaluate_v4(detection, policy, rescan)
     if policy.rule_set == RULE_SET_V3:
         return evaluate_v3(detection, policy)
     if policy.rule_set != RULE_SET_V1:
@@ -97,6 +100,36 @@ def evaluate_v3(detection: DetectionView, policy: PolicyView) -> DecisionView:
         return DecisionView(outcome="BLOCK", reason="CANARY_TOKEN_MATCHED",
                             qualifying_versions=asset_rules.qualifying_versions if asset_rules.outcome == "BLOCK" else [])
     return asset_rules
+
+
+def evaluate_v4(detection: DetectionView, policy: PolicyView, rescan) -> DecisionView:
+    """rs-policy-v4: the rs-policy-v3 rules on the upload, then the same rules on everything decoded from it.
+
+    ``rescan`` holds the layers: the distinct base64-decoded segments that matched something, each with the evidence
+    v3 reads, and per decode depth one aggregate, the matches of all runs at that depth combined per protected
+    version (see rescan_eval). ``evaluate_v3`` judges every one of them, so each layer is held to the v3
+    thresholds on its own and nothing is summed across depths or between the upload and a decoded layer.
+
+    Precedence: a canary in any layer (BLOCK, CANARY_TOKEN_MATCHED, whatever the thresholds), then the first layer
+    that qualifies in the order upload, single segments, depth aggregates. The reason is that layer's v3 reason;
+    ``qualifying_versions`` is the sorted union over all qualifying layers. When the decoder hit its bound the
+    content is not fully scanned, so the decision is BLOCK with RESCAN_LIMIT_EXCEEDED unless a layer already blocked.
+    Without a rescan the context is invalid: this rule set never decides on the upload alone."""
+    if policy.rule_set != RULE_SET_V4 or rescan is None:
+        return DecisionView(outcome="INDETERMINATE", reason="INVALID_EVALUATION_CONTEXT", qualifying_versions=[])
+    v3 = policy.model_copy(update={"rule_set": RULE_SET_V3})
+    decisions = [evaluate_v3(detection, v3), *(evaluate_v3(layer.view, v3) for layer in rescan.layers),
+                 *(evaluate_v3(view, v3) for view in rescan.aggregates)]
+    blocks = [d for d in decisions if d.outcome == "BLOCK"]
+    if blocks:
+        chosen = next((d for d in blocks if d.reason == "CANARY_TOKEN_MATCHED"), blocks[0])
+        return DecisionView(outcome="BLOCK", reason=chosen.reason,
+                            qualifying_versions=sorted({v for d in blocks for v in d.qualifying_versions}))
+    if rescan.limit_exceeded:
+        return DecisionView(outcome="BLOCK", reason="RESCAN_LIMIT_EXCEEDED", qualifying_versions=[])
+    if any(d.outcome != "ALLOW" for d in decisions):
+        return DecisionView(outcome="INDETERMINATE", reason="INVALID_EVALUATION_CONTEXT", qualifying_versions=[])
+    return DecisionView(outcome="ALLOW", reason="NO_QUALIFYING_MATCH", qualifying_versions=[])
 
 
 def new_policy(s, state, previous, actor_id, *, threshold, block_enabled, rule_set=None, cdc_threshold=None):

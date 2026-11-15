@@ -42,7 +42,7 @@ flowchart LR
 | Logs disclose input | Allowlisted errors, hidden SQL parameters, no body logging; sentinel tests | Operator/infrastructure logs still need review |
 | Public upload exposure | Default `public_demo` mode denies all operational API routes; the hosted demo has no anonymous access (operator-provisioned accounts only) | An anonymous visitor mode with synthetic fixtures is an open decision and is not implemented |
 | Shifted content, or content with bytes inserted or removed | Closed under policy rule set `rs-policy-v2`: the content-defined profile `rs-cdc-gear-v1` finds the chunks behind the change (`test_profiles.py`, `test_cdc.py`). Open under `rs-policy-v1`, where the miss is still asserted | Needs an asset version that carries content-defined chunks; repetitive content without a cut point and files of very few chunks can still be missed; see the [detection specification](detection-spec.md#testable-limitations) |
-| Re-encoded or compressed content (line endings, UTF-16, base64, zlib, archives) | Not detected by either profile; reproducible limitation tests | Open until a normalising winnowing profile exists. No decoding and no semantic analysis |
+| Re-encoded or compressed content (line endings, UTF-16, zlib, archives) | Not detected by either profile; reproducible limitation tests. Base64 is decoded under `rs-policy-v4` (see the base64 delta below) | Open until a normalising winnowing profile exists. No semantic analysis |
 | Chosen chunk boundaries | The gear table is public, so a sender can predict the cut points of a file. Minimum 512 and maximum 8,192 bytes bound every chunk; evidence caps bound lookups | A sender who edits inside every chunk defeats chunk matching, as editing every block defeats block matching |
 | Transfers outside this application | No claim of prevention | All other network/OS exfiltration paths remain possible |
 
@@ -202,4 +202,22 @@ What canary tokens (rule set `rs-policy-v3`) add to the gateway, and what they d
 | A canary block is released or bypassed | The block follows the normal BLOCK path: no release, no role bypass, an incident of severity HIGH (`test_a_canary_block_never_delivers_and_admins_have_no_bypass`) | An administrator can choose an older rule set in a new, audited policy version |
 | A canary is edited or removed to hide a hit | Append-only except one revocation: the trigger allows only `revoked_at` NULL to a value with every other column unchanged, and refuses deletes (`test_table_has_no_plaintext_column_and_is_revoke_only`) | A database owner can drop the trigger, as with every append-only table |
 | A flood of look-alike strings exhausts the scan | At most 10,000 distinct candidates per upload, then INDETERMINATE (`test_too_many_candidates_fail_closed`); the scan time added is about 0.3 ms per MiB | None added |
-| Re-encoding, compression, retyping, screenshots | Not controlled. Documented in the limitations of [canary tokens](canary-tokens.md#limitations) | Content in UTF-16, base64 or archives passes. Decoding base64 is planned for detection Tier 3 |
+| Re-encoding, compression, retyping, screenshots | Not controlled, except base64 under rule set `rs-policy-v4` (see below). Documented in the limitations of [canary tokens](canary-tokens.md#limitations) | Content in UTF-16 or archives passes, and so does base64 under an older rule set |
+
+## Base64 decode layer (delta)
+
+What rule set `rs-policy-v4` adds, and what it does not. Behaviour is in the [detection specification](detection-spec.md#base64-decode-layer-rs-policy-v4)
+and the [policy specification](policy-spec.md#rs-policy-v4).
+
+| Threat | Control (test) | Residual risk |
+|---|---|---|
+| A protected file or a canary is base64 encoded to pass the raw byte match | Encoded runs are decoded and every decoded segment is matched like a file (`test_every_encoded_variant_is_allowed_by_v3_and_blocked_by_v4_with_the_right_reason_and_span`) | Other encodings, compression and encryption are not decoded |
+| The encoding is varied: URL-safe alphabet, MIME or PEM wrapping, a data URI, a JSON or XML string, nesting, leading junk glued to the run | Each is a run or an alignment variant (`tests/test_rescan_decoder.py`) | Junk inside the run, escapes such as `\/` in JSON, and runs below 32 characters |
+| A file is cut into pieces below the threshold, each piece encoded alone | The matches of all runs at one depth are judged together (`test_a_file_split_into_pieces_each_below_threshold_is_blocked_by_the_depth_aggregate`) | Pieces in separate files or fields, or pieces too short to be a run |
+| A match is double counted | Each layer is judged on its own, depths are never combined, alignment variants of one run are alternatives, identical segments are counted once per run (`test_thresholds_are_never_summed_between_depths`) | None known |
+| Encoding is nested deeper than the decoder looks | Depth 3 is not decoded; the test pins it (`test_depth_three_is_not_decoded_a_documented_limitation`) | Open by design |
+| A crafted upload exhausts memory or time | The decoded total is bounded; beyond it the decision is BLOCK `RESCAN_LIMIT_EXCEEDED`, never ALLOW (`test_exceeding_the_decoder_bound_blocks_with_its_own_reason_and_never_allows`). The number of queries does not depend on the number of segments (`test_the_number_of_queries_does_not_depend_on_the_number_of_layers`) | A scan of the largest allowed upload is slow on a small host; see the scan time table |
+| Decoded bytes leak into logs, audit events, responses or tables | The decoder logs nothing, evidence holds hashes, offsets and spans only (`test_decoded_bytes_appear_in_no_log_audit_event_response_or_table`) | None known |
+| A visitor learns what real assets or canaries exist through decoded content | Decoded segments are matched against synthetic assets and the synthetic canary only (`test_a_visitor_upload_with_an_encoded_real_asset_does_not_match_and_synthetic_encoded_content_does`) | The synthetic set is public by design |
+| An encoded copy is released | The block follows the normal BLOCK path: no release, no role bypass (`test_a_v4_block_never_delivers_cannot_be_released_and_admins_have_no_bypass`) | An administrator can choose an older rule set in a new, audited policy version |
+| Trimming the evidence hides the reason | The decision is computed on everything and trimmed only afterwards (`test_trimming_the_evidence_never_changes_the_decision`) | A decoded entry that qualified can be among the entries not shown; the omitted count says so |

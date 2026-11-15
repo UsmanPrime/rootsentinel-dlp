@@ -7,7 +7,10 @@ import {
   CDC_PROFILE,
   canaryMatches,
   coverageShare,
+  decodedEvidence,
+  decodedSentence,
   matchedBlockCount,
+  omittedDecoded,
   profileEvidence,
 } from "./Verdict";
 import { useSession } from "../lib/session";
@@ -16,6 +19,7 @@ export function Evidence({ scan }: { scan: ScanView }) {
   const { auth } = useSession();
   const privileged = auth!.user.role !== "EMPLOYEE";
   const canary = canaryMatches(scan);
+  const decoded = decodedEvidence(scan);
   // Present only when the policy that judged this scan evaluated the content-defined profile.
   const content = profileEvidence(scan).find(
     (profile) => profile.profile_id === CDC_PROFILE,
@@ -67,6 +71,42 @@ export function Evidence({ scan }: { scan: ScanView }) {
               </li>
             ))}
           </ul>
+        </>
+      )}
+      {decoded.length > 0 && (
+        <>
+          <h3>
+            Found inside base64 <span className="count">{decoded.length}</span>
+          </h3>
+          <p className="tiny muted">
+            The file contains base64 encoded text. It was decoded, up to two
+            levels deep, and the decoded bytes were matched like any file. Byte
+            runs below count inside the decoded content, not in the submitted
+            file. Every segment is judged on its own, and the segments of one
+            depth are also judged together.
+          </p>
+          <ul className="profile-list decoded-list">
+            {decoded.map((entry, index) => (
+              <li key={index} data-aggregate={entry.encoding?.aggregate}>
+                {decodedSentence(entry)}{" "}
+                {entry.matches.slice(0, 3).map((match) => (
+                  <span key={match.version_id} className="tiny muted">
+                    {entry.profile_id === "rs-canary-v1"
+                      ? `Canary ${short(match.asset_id)}.`
+                      : privileged
+                        ? `Asset ${short(match.asset_id)}, ${bytes(match.matched_bytes)}.`
+                        : `Protected reference ${short(match.asset_id)}.`}{" "}
+                  </span>
+                ))}
+              </li>
+            ))}
+          </ul>
+          {omittedDecoded(scan) > 0 && (
+            <p className="tiny muted">
+              {omittedDecoded(scan)} further decoded entries are not shown. They
+              were judged: the decision does not depend on what is shown.
+            </p>
+          )}
         </>
       )}
       <h3>

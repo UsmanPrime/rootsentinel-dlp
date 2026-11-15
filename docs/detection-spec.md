@@ -191,6 +191,125 @@ The difference between before and after is inside the difference between two run
 canary scan alone, measured in process, takes 0.02 ms for 64 KiB and 0.3 ms for 1 MiB, with or without one token in the
 content. These numbers are from one development machine and say nothing about the constrained hosted instance.
 
+## Base64 decode layer (rs-policy-v4)
+
+Rule set `rs-policy-v4` looks inside base64. It adds no profile and no table. The decoder is a pure module
+(`backend/app/rescan.py`: no I/O, no logging) that finds encoded runs in the upload and decodes them. Every decoded
+segment is then matched like any file, and the rule set judges the results with the `rs-policy-v3` rules.
+
+### What is found and how it is decoded
+
+* **Runs.** A run is a maximal stretch of base64 characters, in the standard alphabet (`A-Z a-z 0-9 + /`) or the
+  URL-safe one (`A-Z a-z 0-9 _ -`), never mixed in one run (a stretch that uses both is cut where the second alphabet
+  starts), with optional `=` padding. Any other byte ends a run, so JSON string values, XML text and `data:` URIs need no
+  special handling: their payload is a run. Lines of equal width joined by LF or CRLF (MIME and PEM wrapping) are one
+  run, and a padded line ends the block. The minimum is 32 encoded characters after line breaks are removed, so an encoded
+  canary (44 characters) is found.
+* **Decoding.** Strict first: a length that is a multiple of four and correct padding give one variant at shift 0. If strict
+  decoding fails, the run may be glued to neighbouring alphanumerics, so the leading 0, 1, 2 and 3 characters are tried
+  as the alignment, a partial trailing quantum is completed (two or three characters carry one or two bytes) or dropped
+  (one character carries none), and every variant that decodes is kept. A run that decodes in no variant is ignored
+  without any output.
+* **Depth.** Decoded bytes are searched again, up to depth 2 (base64 inside base64). Depth 3 is not decoded, and a test
+  pins that as a limitation.
+* **Bound.** Decoding shrinks data to three quarters, and four alignment variants per run bound depth 1 at three times
+  the input. The total decoded size of one upload is limited to four times its size plus 1 MiB. Exceeding it is never
+  skipped silently: the decision is BLOCK with the reason `RESCAN_LIMIT_EXCEEDED`, whatever `block_enabled` says, unless
+  another rule already blocked. Honest content stays far below the limit.
+
+### How the layers are matched
+
+For every distinct decoded segment (by SHA-256) the same evidence is built as for an upload: exact match, fixed
+blocks, content-defined chunks and canary tokens. The queries do not depend on the number of segments. The keys of all
+segments are collected, the matching registry rows are fetched once per kind under the same scope filters (a visitor's
+scan sees the synthetic assets and the synthetic canary only), and each segment's matches are then computed in memory.
+On PostgreSQL each kind is one query with the keys as one array parameter, so a scan makes the same number of queries
+for 3 segments and for 100,000. SQLite limits bound variables, so there the keys go in batches of 900. The upload itself
+keeps the unchanged per-layer path. `backend/tests/test_rescan_match.py` compares the in-memory result with the per-layer
+matchers on every fixture and every decoded layer.
+
+### The length gate
+
+An upload can hold tens of thousands of decoded segments, most of them a few dozen bytes. Hashing and looking up every
+key of every segment is the cost that matters, so a key is built only if the registry holds something of that length.
+Equal SHA-256 implies equal length, so a key whose length is not registered cannot match. The gate is applied per key,
+never per segment, because a segment of an unregistered total length can still contain a registered chunk:
+
+| Key | Built only if its length is in |
+|---|---|
+| Exact match (whole decoded content) | the registered exact file sizes |
+| Each fixed chunk (a full 1,024 byte chunk or the tail) | the registered fixed chunk lengths |
+| Each content-defined chunk | the registered content-defined chunk lengths |
+
+The canary check is not gated: it looks for `RSC1-` in the bytes of every segment. The three length sets come from one
+small set of `DISTINCT` queries per scan, under the same scope filters as the matching (a visitor sees the synthetic assets
+only). They are not cached between scans, so an asset registered a moment ago counts at once. A segment with no key that
+passes and no canary candidate cannot match and is dropped; a segment that holds other segments is kept for them. The
+results with the gate on and off are equal: `test_the_gate_on_and_off_give_identical_results_on_every_fixture_and_decoded_layer`,
+`test_a_segment_of_an_unregistered_total_length_still_matches_a_registered_fixed_and_cdc_chunk` and a seeded randomized
+comparison of 240 random registries and encoded uploads (`test_gate_on_and_off_agree_on_240_seeded_random_registries_and_encoded_segments`).
+
+The gate helps most when the registry is small. A registry that holds chunks of many different lengths lets more keys
+through, up to every key when it holds the length of the segments (see the scan time measurements below).
+
+### How thresholds are evaluated across layers
+
+Each layer is judged on its own: the upload, and every single decoded segment, by the `rs-policy-v3` rules. Matched bytes
+are never added between the upload and a decoded layer, or between depths, so nothing is counted twice.
+
+One more judgment closes the split attack, a protected file cut into pieces that are each below a threshold and each
+encoded on its own. For each depth, the matches of all runs at that depth are combined per protected asset version and the
+same v3 rules are applied to the combination. It counts what v3 counts on plain content: the bytes of the submitted data
+that matched, where every position at which a protected chunk occurs counts (a chunk that appears ten times counts ten
+times) and overlapping content-defined chunks count once. It is not a count of unique protected bytes. The several
+decodings of one encoded run (alignment variants) are alternatives, not additions: a run contributes its best variant.
+Identical decoded segments are matched once and counted once for every run they appear in, so a snippet repeated and
+encoded many times gets the decision v3 gives the same snippet repeated in plain text.
+
+### Decision and evidence
+
+Precedence: a canary in any layer (BLOCK, `CANARY_TOKEN_MATCHED`, whatever the thresholds), then the upload, then any single
+segment, then any depth aggregate. The reason code is the inner rule's reason (`EXACT_PROTECTED_FILE`,
+`BLOCK_THRESHOLD_MET`, `CDC_THRESHOLD_MET` or `CANARY_TOKEN_MATCHED`); the encoding is visible in the evidence, not in
+the reason. `qualifying_versions` is the sorted union over all qualifying layers. The chained decision event records the
+decision and the reason as before and nothing about the encoding.
+
+Decoded evidence entries are in `detection.profiles` next to the upload's own entries. They use the existing entry shape
+(`profile_id` is the inner profile, `matches` as usual) and carry one more field, `encoding`, which is absent on every
+other entry:
+
+| `encoding` field | Meaning |
+|---|---|
+| `encoding` | `"base64"` |
+| `depth` | 1 or 2 |
+| `variant`, `shift` | `standard` or `url-safe`, and the alignment shift that decoded (0 to 3). Absent on an aggregate |
+| `encoded_span` | Start and end of the encoded text in the submitted file. For depth 2, the span of the outermost run. Absent on an aggregate |
+| `decoded_length` | Size of the decoded segment. Absent on an aggregate |
+| `occurrences` | Identical decoded segments (same SHA-256) form one entry, with the first span and this count. For an aggregate, the number of runs it combines |
+| `aggregate` | True for the per depth combination. Its `intervals` are empty, because the runs have no common coordinate system |
+| `omitted_after` | Set on the last decoded entry shown: the number of further decoded entries that are not shown |
+
+`intervals` of a decoded entry are byte ranges inside the decoded segment. Only decoded segments with at least one match
+have an entry, aggregates come first, and at most 64 entries are returned: the first 64 in order, with the omitted count on
+the last. Trimming happens after the decision, which is computed on everything. Decoded bytes are never in a log, an
+audit event, a response or a table.
+
+### Limits of the decode layer
+
+These are properties of the method. They are asserted by tests where a test can show them.
+
+| Evasion | Why it is not caught |
+|---|---|
+| Hex, base32, uuencode, quoted-printable, UTF-16 and other encodings | Only base64 is decoded |
+| Compressed or archived content (zlib, gzip, ZIP) and encrypted content | The decoded bytes are not text of the protected file |
+| Base64 split with junk characters inside, or across separate fields or files | A run ends at the first foreign byte, and a piece shorter than 32 characters is not decoded. The combination per depth only helps for pieces that are each a run |
+| Base64 inside JSON escapes (`\/` for `/`, `\n` for a line break) | The escapes end a run; they are not unescaped |
+| Lines of equal width holding separately encoded, unpadded pieces whose length is not a multiple of four | They are joined as one wrapped run and decode out of alignment |
+| Nesting deeper than 2 | Depth 3 is not decoded |
+| Runs shorter than 32 characters | Not decoded |
+| A glued, unpadded run that happens to have a length of a multiple of four | Only shift 0 is tried after a strict decode succeeds |
+| A protected file that is not aligned to a fixed block, in a short decoded piece | As for plain content: the fixed profile needs aligned whole blocks and the content-defined profile needs whole chunks |
+
 ## Evidence bounds
 
 At most 1,000 matching versions and 100,000 combined source and outbound references, for each profile.
@@ -198,7 +317,9 @@ Query limits are applied before row materialization. Exceeding either bound retu
 `EVIDENCE_LIMIT`/503/INDETERMINATE; evidence is not silently truncated into an ALLOW. The workspace
 evidence view (`frontend/src/components/Evidence.tsx`) displays at most 20 matching versions, 20
 intervals and 8 block groups per match, with 12 source and outbound indices per group, while the
-authenticated scan API returns the complete bounded evidence.
+authenticated scan API returns the complete bounded evidence. Under `rs-policy-v4` the same bounds apply to each
+decoded segment, and the rows fetched for all segments together are limited to 400,000, with the same
+INDETERMINATE answer when exceeded.
 
 ## Scan time
 
@@ -226,6 +347,69 @@ The numbers are from one development machine and say nothing about another host 
 latency to a remote database. `scripts/benchmark_cdc.py` repeats the measurement against any running
 gateway.
 
+### Scan time under rs-policy-v4
+
+Measured with `scripts/benchmark_cdc.py --encoded` (median of 7 scans, one request each: upload, fingerprints, the
+decode layer, lookups, decision, persistence), on a disposable local gateway, one backend after the other on the same
+idle machine. "Before" is `rs-policy-v3`, "after" is `rs-policy-v4`, "before again" repeats v3 to show the spread of the
+run. The inputs are synthetic: `base64_full` is one MIME wrapped run of about 1 MiB, `base64_noise` is base64 alphabet
+noise cut into 35 character runs (29,127 runs with four alignment variants each, 116,508 decoded segments of about 26
+bytes, the worst case per byte for the decoder), and `pieces_1500` is 1,500 distinct encoded pieces.
+
+PostgreSQL 17 in a container, registry of the two seed assets (the hosted demo's registry):
+
+| Input | Before (v3) | After (v4) | Before again (v3) |
+|---|---|---|---|
+| 64 KiB, unrelated | 0.026 s | 0.040 s | 0.026 s |
+| 1 MiB, unrelated | 0.628 s | 0.670 s | 0.618 s |
+| 1 MiB, fully base64 | 0.632 s | 1.000 s | 0.643 s |
+| 1 MiB, base64 alphabet noise | 0.626 s | 2.226 s | 0.643 s |
+| 1 MiB, 1,500 encoded pieces (source sample slices, 7 match) | 0.586 s | 0.713 s | 0.594 s |
+
+The same on PostgreSQL 17 with a registry of 1,702 assets (1,500 of 100 to 690 bytes, 200 of 1 to 60 KiB), where
+`pieces_1500` are the 1,500 small assets, each encoded whole, so every piece is a distinct exact match:
+
+| Input | Before (v3) | After (v4) | Before again (v3) |
+|---|---|---|---|
+| 1 MiB, unrelated | 0.666 s | 0.779 s | 1.055 s |
+| 1 MiB, fully base64 | 0.440 s | 1.088 s | 0.897 s |
+| 1 MiB, base64 alphabet noise | 0.439 s | 3.287 s | 0.899 s |
+| 1 MiB, 1,500 encoded pieces, all matching | 0.637 s | 1.603 s | 0.732 s |
+
+SQLite gave the same picture (1 MiB noise: 2.04 s with the seed registry and 4.03 s with the large one; 1,500 matching
+pieces: 1.54 s). The spread between the two v3 runs is up to about 0.4 s on this machine.
+
+Live estimate. The hosted demo ran 1 MiB of unrelated bytes under `rs-policy-v2` in 1.66 s at 0.15 CPU. The same input took
+0.668 s (seed registry) and 0.762 s (large registry) in the PostgreSQL setup above, so the estimates scale by 2.49 and
+2.18:
+
+| Input, 1 MiB | Seed registry | Large registry |
+|---|---|---|
+| unrelated | 1.7 s | 1.7 s |
+| fully base64 | 2.5 s | 2.4 s |
+| base64 alphabet noise, the worst case | 5.5 s | 7.2 s |
+| 1,500 encoded pieces | 1.8 s | 3.5 s |
+
+The visitor upload limit is 64 KiB, which bounds a visitor's worst case at about a sixteenth of these figures. The hosted
+demo's own upload limit is 1 MiB. A scan holds the registry lock for its whole duration, as chunking always has.
+
+How the noise worst case grows with the registry (in process on the same PostgreSQL, median of 3, decode layer only; the
+length sets are the numbers of distinct registered exact sizes, fixed chunk lengths and content-defined chunk lengths):
+
+| Registry | Exact | Fixed | Content-defined | Noise rescan |
+|---|---|---|---|---|
+| 2 seed assets | 2 | 3 | 5 | 0.63 s |
+| plus 50 assets of 1 to 60 KiB | 52 | 51 | 616 | 2.12 s |
+| plus 200 such assets | 202 | 179 | 1,609 | 4.18 s |
+| 1,702 assets | 739 | 631 | 1,999 | 4.21 s |
+| 1,702 assets and four of 24 to 27 bytes | 743 | 634 | 2,002 | 8.14 s |
+
+The gate stops helping once the registry holds the length of the segments. The noise segments here are 24 to 26 bytes, so
+a registry that holds an asset of one of those sizes lets every segment through, and the cost returns toward the
+ungated level (the last row). A deployment whose registry is large and whose hosting is as small as the demo's should
+lower the upload limit, or stay on `rs-policy-v3`. The live registry is the two seed assets, and the worst case there is
+the 5.5 s estimate above.
+
 ## Testable limitations
 
 Results after registering the synthetic protected input, under each rule set. "Miss" means no matched
@@ -241,7 +425,8 @@ byte and ALLOW.
 | A line inserted in the first block, source corpus files | Miss | BLOCK, `CDC_THRESHOLD_MET` |
 | One-byte prefix, eight-block fixture | Miss | Miss (see below) |
 | CRLF or UTF-16LE transformation | Miss | Miss |
-| zlib, ZIP or base64 | Miss, no decoding | Miss, no decoding |
+| zlib or ZIP | Miss, no decoding | Miss, no decoding |
+| base64 | Miss, no decoding | Miss, no decoding, and the same under `rs-policy-v3`. `rs-policy-v4` decodes it and blocks (see above) |
 | Short registered tail copied alone | May match but be below threshold | Same |
 | Snippet shorter than one chunk, or cut inside chunks | No sliding window search | Not found unless it contains whole chunks |
 
@@ -270,9 +455,9 @@ What the content-defined profile does not do:
   a few chunks can lose most of its match to one edit in the middle. When the unchanged part before the
   edit is at least one aligned block, the fixed profile still finds it; the two profiles are evaluated
   together for this reason.
-* **Re-encoding is still open.** A copy with other line endings, another character encoding,
-  compression or base64 has other bytes and therefore other chunks. Closing this needs normalisation and
-  a winnowing fingerprint, which is a later profile.
+* **Re-encoding is still open, except base64.** A copy with other line endings, another character encoding or
+  compression has other bytes and therefore other chunks. Closing this needs normalisation and a winnowing
+  fingerprint, which is a later profile. Base64 is decoded under `rs-policy-v4`, with the limits listed above.
 * **Old versions.** A version without content-defined rows is not found by this profile.
 
 These misses are asserted expected behavior, not failed tests. They are not

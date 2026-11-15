@@ -29,6 +29,7 @@ jobs:
         working-directory: backend
       - run: python -B scripts/fixtures.py
       - run: python -B scripts/cdc_vectors.py
+      - run: python -B scripts/base64_fixtures.py
       - run: python -B scripts/frontend_contracts.py --check
       - run: git diff --exit-code
   browser:

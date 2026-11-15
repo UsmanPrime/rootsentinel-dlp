@@ -34,7 +34,7 @@ from .errors import DomainError
 from . import profiles
 from .canaries import SYNTHETIC_LABEL, SYNTHETIC_TOKEN, token_hash
 from .models import Asset, AssetVersion, CanaryToken, PolicyVersion, RegistryState, SessionRecord, User
-from .policy import RULE_SET_V1, RULE_SET_V2, RULE_SET_V3, active_policy, new_policy
+from .policy import RULE_SET_V1, RULE_SET_V2, RULE_SET_V3, RULE_SET_V4, active_policy, new_policy
 from .private_files import read_private
 from .registry import add_missing_profiles, lock_state, register
 from .settings import Settings
@@ -233,6 +233,32 @@ def activate_canary_rule_set(db: Database, audit: AuditService) -> bool:
     return True
 
 
+def activate_base64_rule_set(db: Database, audit: AuditService) -> bool:
+    """Make rs-policy-v4 the active rule set, once, the way the earlier activations did: only while the active
+    policy is policy number 3, written by the bootstrap's own system identity with rule set rs-policy-v3.
+
+    Any other active policy was written by an administrator (or by an earlier run of this function) and is never
+    overridden here. A fresh deployment therefore ends on policy 4 (1, 2, 3, then 4); a deployment that is on
+    policy 2 gains policy 3 and policy 4 in one run, with one POLICY_CHANGED event each."""
+    def untouched(s, state):
+        policy = s.get(PolicyVersion, state.policy_id) if state is not None else None
+        system = s.scalar(select(User.id).where(User.username == SYSTEM_USERNAME))
+        return policy is not None and system is not None and policy.number == 3 and policy.actor_id == system             and policy.rule_set == RULE_SET_V3
+    with db.transaction() as s:
+        if not untouched(s, s.get(RegistryState, 1)):
+            return False
+    actor = system_actor(db)
+    with db.transaction() as s:
+        state = lock_state(s)
+        if not untouched(s, state):
+            return False
+        previous = active_policy(s, state)
+        new = new_policy(s, state, previous, actor.id, threshold=previous.threshold,
+                         block_enabled=previous.block_enabled, rule_set=RULE_SET_V4)
+        audit.append(s, "POLICY_CHANGED", actor.id, new.id, policy_id=new.id)
+    return True
+
+
 def anchor_checkpoint(db: Database, audit: AuditService):
     """Write a checkpoint for the current audit head. Checkpoints live on this container's disk only."""
     with db.transaction() as s:
@@ -268,6 +294,7 @@ def main(argv=None) -> int:
         print(f"canary: synthetic sample registered={seed_synthetic_canary(db, audit)}")
         print(f"policy: rule set {RULE_SET_V2} {'activated' if activate_rule_set(db, audit) else 'not changed'}")
         print(f"policy: rule set {RULE_SET_V3} {'activated' if activate_canary_rule_set(db, audit) else 'not changed'}")
+        print(f"policy: rule set {RULE_SET_V4} {'activated' if activate_base64_rule_set(db, audit) else 'not changed'}")
         anchor_checkpoint(db, audit)
         print("checkpoint: anchored for this container run (checkpoints are not durable across restarts)")
         return 0

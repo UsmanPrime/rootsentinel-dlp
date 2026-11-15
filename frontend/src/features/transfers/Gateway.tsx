@@ -192,6 +192,12 @@ function TransferList() {
                 <option value="canary">
                   Synthetic canary token (always blocked)
                 </option>
+                <option value="source_base64">
+                  Source sample as base64 (needs rs-policy-v4)
+                </option>
+                <option value="canary_base64">
+                  Synthetic canary as base64 (needs rs-policy-v4)
+                </option>
                 <option value="empty">Empty file</option>
               </select>
             </label>

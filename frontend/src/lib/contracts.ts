@@ -102,6 +102,18 @@ export type DetectionView = {
   "registry_revision": number;
 };
 
+export type EncodingInfo = {
+  "aggregate"?: boolean;
+  "decoded_length"?: (number | null);
+  "depth": number;
+  "encoded_span"?: ([number, number] | null);
+  "encoding"?: "base64";
+  "occurrences"?: number;
+  "omitted_after"?: number;
+  "shift"?: (number | null);
+  "variant"?: ("standard" | "url-safe" | null);
+};
+
 export type ErrorDetail = {
   "code": string;
   "outcome"?: "INDETERMINATE";
@@ -217,7 +229,7 @@ export type PolicyInput = {
   "block_enabled"?: boolean;
   "cdc_threshold"?: (number | null);
   "expected_version": string;
-  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | null);
+  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | "rs-policy-v4" | null);
   "threshold"?: number;
 };
 
@@ -240,6 +252,7 @@ export type PolicyView = {
 
 export type ProfileEvidence = {
   "chunk_count": number;
+  "encoding"?: (EncodingInfo | null);
   "matches": Array<ProfileMatch>;
   "profile_id": string;
 };

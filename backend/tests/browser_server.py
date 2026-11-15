@@ -16,7 +16,8 @@ import uvicorn
 from app.api import create_app
 from app.audit import AuditService, KeyRing
 from app.audit_keys import provision, provision_signing
-from app.bootstrap import activate_canary_rule_set, activate_rule_set, mark_synthetic, seed_assets, seed_synthetic_canary
+from app.bootstrap import (activate_base64_rule_set, activate_canary_rule_set, activate_rule_set, mark_synthetic, seed_assets,
+                           seed_synthetic_canary)
 from app.transparency import SigningKeys
 from app.auth import HASHER
 from app.config import StoragePaths, validate_external_path
@@ -48,13 +49,14 @@ def main():
         password = secrets.token_urlsafe(32)
         db = Database(settings.database_url)
         if visitor:
-            # The synthetic seed assets, the synthetic canary and rule set rs-policy-v3, as the hosted bootstrap leaves them.
+            # The synthetic seed assets, the synthetic canary and rule set rs-policy-v4, as the hosted bootstrap leaves them.
             audit = AuditService(KeyRing.load(key_file), settings.checkpoint_root, SigningKeys.load(signing_file))
             seed_assets(db, audit)
             mark_synthetic(db)
             seed_synthetic_canary(db, audit)
             activate_rule_set(db, audit)
             activate_canary_rule_set(db, audit)
+            activate_base64_rule_set(db, audit)
         with db.transaction() as s:
             s.add(User(username="browser-admin", role="ADMIN", password_hash=HASHER.hash(password)))
             # Isolated browser-only accounts share an ephemeral random credential.

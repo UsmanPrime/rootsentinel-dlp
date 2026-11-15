@@ -490,6 +490,100 @@
         "title": "DetectionView",
         "type": "object"
       },
+      "EncodingInfo": {
+        "additionalProperties": false,
+        "description": "Present on the evidence of content that was found inside base64 (rs-policy-v4), absent everywhere else.\n\nA decoded entry reports what one profile found in decoded content: ``intervals`` of its matches are byte\nranges of the decoded content, and ``encoded_span`` is where the encoded text sits in the submitted file (for\ndepth 2, the span of the outermost encoded run). Identical decoded segments make one entry: the first span is\nshown and ``occurrences`` counts them. An aggregate entry (``aggregate`` true) is the sum over all decoded\nsegments of one depth; it has no span and ``occurrences`` is the number of segments it combines. The last\ndecoded entry shown carries ``omitted_after``, the number of further decoded entries that are not shown.",
+        "properties": {
+          "aggregate": {
+            "default": false,
+            "title": "Aggregate",
+            "type": "boolean"
+          },
+          "decoded_length": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decoded Length"
+          },
+          "depth": {
+            "title": "Depth",
+            "type": "integer"
+          },
+          "encoded_span": {
+            "anyOf": [
+              {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Encoded Span"
+          },
+          "encoding": {
+            "const": "base64",
+            "default": "base64",
+            "title": "Encoding",
+            "type": "string"
+          },
+          "occurrences": {
+            "default": 1,
+            "title": "Occurrences",
+            "type": "integer"
+          },
+          "omitted_after": {
+            "default": 0,
+            "title": "Omitted After",
+            "type": "integer"
+          },
+          "shift": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shift"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "enum": [
+                  "standard",
+                  "url-safe"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variant"
+          }
+        },
+        "required": [
+          "depth"
+        ],
+        "title": "EncodingInfo",
+        "type": "object"
+      },
       "ErrorDetail": {
         "additionalProperties": false,
         "properties": {
@@ -1086,7 +1180,8 @@
                 "enum": [
                   "rs-policy-v1",
                   "rs-policy-v2",
-                  "rs-policy-v3"
+                  "rs-policy-v3",
+                  "rs-policy-v4"
                 ],
                 "type": "string"
               },
@@ -1206,6 +1301,16 @@
           "chunk_count": {
             "title": "Chunk Count",
             "type": "integer"
+          },
+          "encoding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EncodingInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "matches": {
             "items": {

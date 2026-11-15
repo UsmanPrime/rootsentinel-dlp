@@ -59,12 +59,13 @@ These are properties of the method, not defects to be fixed by a setting.
 | Evasion | Why it is not caught |
 |---|---|
 | Text in UTF-16 or another encoding | The detector searches for the ASCII bytes of the token |
-| Base64, compressed or archived content (zip, gzip and the like) | The token is not present as plain bytes. Decoding base64 is planned for detection Tier 3 and is not part of this release |
+| Compressed or archived content (zip, gzip and the like), and encodings other than base64 | The token is not present as plain bytes |
+| Base64 | Found under rule set `rs-policy-v4`, which decodes it to two levels (see [detection](detection-spec.md#base64-decode-layer-rs-policy-v4)). Not found under `rs-policy-v3` |
 | A token that was retyped or altered | One changed character is a different token, and a different token has a different hash |
 | Screenshots, photographs or scanned pages | There is no text extraction. OCR is not part of the product |
 | A token seen once | A canary is a tripwire. Once the token is known to someone who should not know it, that person can leave it out of a copy. Revoke and replace |
 | A token split by the sender into pieces that are joined later | Only whole tokens are found |
-| A policy that is not `rs-policy-v3` | The check runs only under that rule set. An administrator can still choose an older one in a new, audited policy version |
+| A policy that is not `rs-policy-v3` or `rs-policy-v4` | The check runs only under those rule sets. An administrator can still choose an older one in a new, audited policy version |
 
 A canary match says that the token was present in submitted content. It does not say who put it there or why.
 

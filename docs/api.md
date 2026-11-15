@@ -206,3 +206,27 @@ A scan under rule set `rs-policy-v3` can return the decision reason `CANARY_TOKE
 `detection.profiles` then has an entry with `profile_id: "rs-canary-v1"`. For that profile `asset_id` and `version_id`
 both hold the canary id, `matched_chunks` is the number of occurrences, and `intervals` are the byte offsets of up to
 the first 100 occurrences. The token and its hash never appear. `POST /policies` accepts `rule_set: "rs-policy-v3"`.
+
+## Evidence found inside base64 (rule set rs-policy-v4)
+
+`POST /policies` also accepts `rule_set: "rs-policy-v4"`, with `cdc_threshold` as for v2 and v3. A scan under it decodes
+base64 content (up to two levels) and judges the decoded bytes with the v3 rules. The response shape is unchanged. The
+entries of `detection.profiles` that describe decoded content use the existing entry shape and carry one more field,
+`encoding`, which is left out of every other entry:
+
+```json
+{"profile_id": "rs-fixed-sha256-v1", "chunk_count": 8, "matches": [...],
+ "encoding": {"encoding": "base64", "depth": 1, "variant": "standard", "shift": 0,
+              "encoded_span": [37, 10961], "decoded_length": 8192, "occurrences": 1,
+              "aggregate": false, "omitted_after": 0}}
+```
+
+`profile_id` is the inner profile that matched (`rs-fixed-sha256-v1`, `rs-cdc-gear-v1` or `rs-canary-v1`), and the
+`intervals` of its matches are byte ranges inside the decoded segment. `encoded_span` is where the encoded text sits in the
+submitted file (for depth 2, the span of the outermost run). Identical decoded segments make one entry, with the first
+span and `occurrences` as the count. An entry with `aggregate: true` is the combination of all runs at one depth; it has
+no span and empty `intervals`, and `occurrences` is the number of runs it combines. Only decoded content with a match has
+an entry, aggregates come first, at most 64 entries are returned, and `omitted_after` on the last one counts the rest.
+The decision does not depend on what is shown. The decision reason is the inner rule's (`EXACT_PROTECTED_FILE`,
+`BLOCK_THRESHOLD_MET`, `CDC_THRESHOLD_MET` or `CANARY_TOKEN_MATCHED`). A new reason, `RESCAN_LIMIT_EXCEEDED`, is a BLOCK
+returned when the decoded size of an upload exceeds the decoder's bound. Decoded bytes are never returned.

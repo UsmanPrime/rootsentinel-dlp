@@ -94,6 +94,15 @@ export function canarySample(): string {
   );
 }
 
+/**
+ * Base64 of an ASCII text, wrapped at 76 characters with LF and a final LF: the same bytes as the generator's
+ * `wrapped` function in scripts/base64_fixtures.py, which writes fixtures/base64/. A test on each side pins the
+ * SHA-256.
+ */
+export function mimeBase64(text: string): string {
+  return (btoa(text).match(/.{1,76}/g) ?? []).join("\n") + "\n";
+}
+
 /** Synthetic byte fixtures only; all fingerprints and decisions come from the server. */
 export function fixture(name: string): Uint8Array<ArrayBuffer> {
   const encoder = new TextEncoder();
@@ -107,6 +116,8 @@ export function fixture(name: string): Uint8Array<ArrayBuffer> {
   const fixtures: Record<string, string> = {
     source,
     canary: canarySample(),
+    source_base64: mimeBase64(source),
+    canary_base64: mimeBase64(canarySample()),
     source_shifted: "!" + source,
     source_inserted:
       source.slice(0, header) + "# inserted line\n" + source.slice(header),

@@ -90,12 +90,15 @@ allowed files without the agent.
 * **Content defined chunks for shifted copies.** A second detection profile, `rs-cdc-gear-v1`, cuts files where their content
   says so (FastCDC with a gear table derived from SHA-256), so a copy with bytes added or removed in front still shares
   chunks with the original. Policy rule set `rs-policy-v2` evaluates both profiles and blocks at 2,048 shared bytes by
-  default; rule set `rs-policy-v1` keeps the earlier behaviour unchanged. The hosted demo starts on v3, which is v2 plus canary tokens; an administrator
-  chooses the rule set on the Policies page. See the [policy spec](docs/policy-spec.md).
+  default; rule set `rs-policy-v1` keeps the earlier behaviour unchanged. The hosted demo starts on `rs-policy-v4`, which is v2 plus canary
+  tokens plus a decode layer for base64; an administrator chooses the rule set on the Policies page. See the [policy spec](docs/policy-spec.md).
 * **Canary tokens.** An administrator creates a honeytoken and plants its decoy document. Under rule set `rs-policy-v3` any
   scan whose content contains an active token is blocked with the reason `CANARY_TOKEN_MATCHED`, whatever the thresholds,
   and no role can bypass it. Only a hash of the token is stored, and the token is shown once. See
   [canary tokens](docs/canary-tokens.md).
+* **Base64 is decoded.** Under rule set `rs-policy-v4` base64 content (standard and URL-safe alphabets, MIME and PEM wrapping, data URIs,
+  JSON or XML strings, up to two levels deep) is decoded and matched like any file, and a file split into pieces that are each
+  encoded is judged per depth. See the [detection spec](docs/detection-spec.md#base64-decode-layer-rs-policy-v4).
 * **Verdicts that explain themselves.** Each transfer shows the rule that decided it, every matching asset with its matched
   bytes, matched chunks and share of the file for each detection profile, and the policy version, rule set and thresholds
   it was judged by.
@@ -220,17 +223,23 @@ zizmor) were run for the verification evidence; [docs/testing.md](docs/testing.m
 
 * **Only the gateway and the staging folder are covered.** USB drives, email, the clipboard, cloud sync and other applications
   are not monitored. A file copied anywhere other than the staging folder is not seen.
-* **Re-encoded copies are missed.** CRLF or UTF-16 conversion, compression and base64 change the bytes, so neither detection
-  profile finds them. The tests assert these misses. A normalising winnowing profile is planned.
+* **Re-encoded copies are missed, except base64 under `rs-policy-v4`.** CRLF or UTF-16 conversion, compression and every encoding
+  other than base64 change the bytes, so neither detection profile finds them. The tests assert these misses. Base64 is decoded only
+  under rule set `rs-policy-v4`, to two levels, with the limits in the [detection spec](docs/detection-spec.md#limits-of-the-decode-layer).
+  A normalising winnowing profile is planned.
 * **Shifted copies are found only under rule set `rs-policy-v2`, and not always.** Under `rs-policy-v1` a one byte insertion at
   the start still hides a file, and the tests still assert that. Under v2 the miss is closed for content that has cut
   points. Repetitive content without one, files of very few chunks, and asset versions registered before the profile
   existed (raw bytes are not stored, so they need a new version) can still be missed.
-* **Canary tokens find plain text only.** Content in UTF-16 or another encoding, base64, compressed or archived content, a
+* **Canary tokens find plain text, and base64 under `rs-policy-v4`.** Content in UTF-16 or another encoding, compressed or archived content, a
   token that was retyped with a mistake, and text in a screenshot are not found, and a token that was seen once should be
   revoked. See the limitations in [canary tokens](docs/canary-tokens.md#limitations).
 * **Content defined scanning costs CPU.** The chunker is pure Python: about 1.7 seconds for a 1 MiB upload on 0.15 CPU, against
-  0.4 seconds or less for inputs up to 64 KiB.
+  0.4 seconds or less for inputs up to 64 KiB. Under `rs-policy-v4` the decode layer adds about 0.4 to 1 second for 1 MiB of
+  base64 at that size, and a 1 MiB file built to produce the most decoded segments (base64 alphabet noise in short runs) is
+  estimated at 5.5 seconds with the two seed assets and 7 seconds with a registry of about 1,700 assets. The visitor upload
+  limit of 64 KiB bounds a visitor's worst case at a sixteenth of that. See the
+  [scan time measurements](docs/detection-spec.md#scan-time-under-rs-policy-v4).
 * **One worker.** Rate limits, processing slots and audit ordering assume a single process.
 * **Free tier hosting.** The service sleeps when idle, so the first request waits for a cold start. File checkpoints live on the
   container's disk and are lost on every restart. Signed tree heads are in the database and survive, but a rollback that removes
