@@ -19,7 +19,7 @@ from app.errors import DomainError, Indeterminate
 from app.gateway_models import AuditEvent, Incident
 from app.intake import FrozenInput
 from app.models import Asset, AssetCdcChunk, AssetChunk, AssetVersion, PolicyVersion, RegistryRevision, RegistryState, ScanEvaluation
-from app.policy import (DEFAULT_CDC_THRESHOLD, RULE_SET_V1, RULE_SET_V2, RULE_SETS, active_policy, change_policy,
+from app.policy import (DEFAULT_CDC_THRESHOLD, RULE_SET_V1, RULE_SET_V2, RULE_SET_V3, RULE_SETS, active_policy, change_policy,
                         evaluate, policy_view, profiles_for)
 from app.registry import add_missing_profiles, register, retire, version_view
 from app.scans import get_scan, run_scan
@@ -463,8 +463,8 @@ def test_rule_set_v2_evaluation(view, rules, expected):
 
 
 def test_rule_sets_name_their_profiles():
-    assert RULE_SETS == {RULE_SET_V1: (FIXED,), RULE_SET_V2: (FIXED, CDC)}
-    assert profiles_for(RULE_SET_V1) == (FIXED,) and profiles_for(RULE_SET_V2) == (FIXED, CDC)
+    assert RULE_SETS == {RULE_SET_V1: (FIXED,), RULE_SET_V2: (FIXED, CDC), RULE_SET_V3: (FIXED, CDC)}
+    assert profiles_for(RULE_SET_V1) == (FIXED,) and profiles_for(RULE_SET_V2) == (FIXED, CDC) and profiles_for(RULE_SET_V3) == (FIXED, CDC)
     with pytest.raises(Indeterminate, match="POLICY_UNAVAILABLE"):
         profiles_for("rs-policy-v9")
 
@@ -589,14 +589,16 @@ def run_bootstrap(system, monkeypatch, tmp_path, capsys):
     return capsys.readouterr().out
 
 
-def test_bootstrap_seeds_both_profiles_and_activates_rule_set_v2_once(system, monkeypatch, tmp_path, capsys):
+def test_bootstrap_seeds_both_profiles_and_activates_rule_sets_v2_and_v3_once(system, monkeypatch, tmp_path, capsys):
     _, db, actors, _ = system
     out = run_bootstrap(system, monkeypatch, tmp_path, capsys)
     assert "assets: seeded=2 existing=0" in out and "missing fingerprints=0" in out and "rule set rs-policy-v2 activated" in out
+    assert "rule set rs-policy-v3 activated" in out
     with db.transaction() as s:
         policy = active_policy(s, s.get(RegistryState, 1))
         system_user = s.scalar(select(bootstrap.User).where(bootstrap.User.username == bootstrap.SYSTEM_USERNAME))
-        assert (policy.number, policy.rule_set, policy.cdc_threshold, policy.threshold, policy.actor_id) == (2, RULE_SET_V2, 2048, 1024, system_user.id)
+        # A fresh deployment ends on policy 3: the migration wrote 1, bootstrap wrote 2 (v2) and then 3 (v3), keeping the thresholds.
+        assert (policy.number, policy.rule_set, policy.cdc_threshold, policy.threshold, policy.actor_id) == (3, RULE_SET_V3, 2048, 1024, system_user.id)
         counts = {label: len(s.scalars(select(AssetCdcChunk).join(AssetVersion, AssetCdcChunk.version_id == AssetVersion.id)
                                        .join(Asset, AssetVersion.asset_id == Asset.id).where(Asset.label == label)).all())
                   for label in bootstrap.SEEDS}
@@ -609,9 +611,10 @@ def test_bootstrap_seeds_both_profiles_and_activates_rule_set_v2_once(system, mo
     use_rule_set(system, RULE_SET_V1)
     out = run_bootstrap(system, monkeypatch, tmp_path, capsys)
     assert "assets: seeded=0 existing=2" in out and "missing fingerprints=0" in out and "rule set rs-policy-v2 not changed" in out
+    assert "rule set rs-policy-v3 not changed" in out
     with db.transaction() as s:
         assert active_policy(s, s.get(RegistryState, 1)).rule_set == RULE_SET_V1
-        assert len(s.scalars(select(PolicyVersion)).all()) == 3
+        assert len(s.scalars(select(PolicyVersion)).all()) == 4
 
 
 def test_bootstrap_rebuilds_a_seed_registered_before_the_profile_existed(system, monkeypatch, tmp_path, capsys):
@@ -620,14 +623,14 @@ def test_bootstrap_rebuilds_a_seed_registered_before_the_profile_existed(system,
         before.setattr(profiles, "store_additional", lambda *_: None)
         old = add(system, "synthetic-protected-sample", protected_sample())
     out = run_bootstrap(system, monkeypatch, tmp_path, capsys)
-    assert "assets: seeded=1 existing=1" in out and "missing fingerprints=1" in out and "rule set rs-policy-v2 activated" in out
+    assert "assets: seeded=1 existing=1" in out and "missing fingerprints=1" in out and "rule set rs-policy-v2 activated" in out and "rule set rs-policy-v3 activated" in out
     with db.transaction() as s:
         rows = s.scalars(select(AssetCdcChunk).where(AssetCdcChunk.version_id == old.id)).all()
         assert [(r.offset, r.length, r.sha256) for r in rows] == [(0, 2560, sha256(protected_sample()).hexdigest())]
         assert s.get(AssetVersion, old.id).registry_revision == 1                        # the version row is untouched
         assert [r.action for r in s.scalars(select(RegistryRevision).order_by(RegistryRevision.number))] == ["REGISTER", "REGISTER", "PROFILE_ADDED"]
         events = [json.loads(e.canonical) for e in s.scalars(select(AuditEvent).order_by(AuditEvent.sequence))]
-        assert [e["kind"] for e in events] == ["ASSET_REGISTERED", "ASSET_PROFILE_ADDED", "POLICY_CHANGED"]
+        assert [e["kind"] for e in events] == ["ASSET_REGISTERED", "ASSET_PROFILE_ADDED", "CANARY_CREATED", "POLICY_CHANGED", "POLICY_CHANGED"]
         assert events[1]["resource_id"] == old.asset_id and events[1]["details"] == {"registry_revision": 3}
         from app.audit import AuditService, KeyRing
         assert AuditService(KeyRing.load(system[0].audit_key_file), system[0].checkpoint_root).verify(s)["valid"] is True

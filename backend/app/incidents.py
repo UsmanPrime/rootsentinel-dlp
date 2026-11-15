@@ -11,7 +11,7 @@ from .scans import get_scan
 
 def create_incident(s, transfer, scan, audit):
     incident = Incident(transfer_id=transfer.id, scan_id=scan.id,
-        severity="HIGH" if scan.decision.reason == "EXACT_PROTECTED_FILE" else "MEDIUM", status="OPEN", revision=1)
+        severity="HIGH" if scan.decision.reason in {"EXACT_PROTECTED_FILE", "CANARY_TOKEN_MATCHED"} else "MEDIUM", status="OPEN", revision=1)
     s.add(incident)
     s.flush()
     s.add(IncidentHistory(incident_id=incident.id, revision=1, actor_id=transfer.actor_id,
