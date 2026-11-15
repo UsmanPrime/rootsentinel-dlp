@@ -31,6 +31,20 @@ Every push to `main` deploys, restarts the service, loses the audit checkpoints 
 `DELIVERY_UNKNOWN`. From 29 November to 20 December `main` does not move, except for an urgent fix. An urgent fix goes through
 the full checks first, and the smoke test runs after the deploy. Finished work waits on the `integration` branch.
 
+## Before a deploy that carries a migration
+
+Migrations run at container start, before the bootstrap and the server (`docker/entrypoint.sh`). Before the deploy that
+moves `main` to a commit with a new migration (0007 and 0008 in the freeze deploy):
+
+1. In the Neon console, create a branch of the production branch. A branch is a snapshot of the data at that moment, and it
+   costs nothing while it is idle. Name it after the migration, for example `before-0007`. Do not delete it until the
+   deploy is verified.
+2. Deploy. A migration that raises stops the container with a non-zero exit status, so the new deploy never goes live and
+   the previous version keeps serving. Migration 0007 raises, naming the event sequence number, when an audit payload cannot
+   be read or a stored actor column disagrees with its payload. Do not edit audit rows to get past it. Restore from the
+   snapshot branch only if the database itself has to be put back.
+3. Continue with the checks below.
+
 ## Verify every deploy
 
 A push to `main` starts a deploy only after the checks pass (the service uses the check-gated auto-deploy trigger). A started

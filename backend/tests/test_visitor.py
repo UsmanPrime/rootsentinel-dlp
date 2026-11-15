@@ -599,7 +599,7 @@ def test_migration_0006_rebuilds_users_without_losing_keys_triggers_or_rows(syst
     with db.transaction() as s:
         users_before = s.execute(text("SELECT id, username, role, password_hash FROM users ORDER BY id")).all()
         sessions_before = s.scalar(text("SELECT COUNT(*) FROM sessions"))
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0006")   # this test is about 0006; later migrations add triggers of their own
     after = schema_facts(db)
     # every foreign key and every trigger (including the append-only UPDATE and DELETE triggers) survives
     new_tables = {"visitor_sessions"}
@@ -629,7 +629,8 @@ def test_migration_0006_rebuilds_users_without_losing_keys_triggers_or_rows(syst
     # the append-only triggers still bite, on the old table and on the table that gained a column
     with db.transaction() as s:      # row triggers fire on rows, so give the append-only tables one each
         stream = s.scalar(text("SELECT stream_id FROM audit_heads"))
-        s.execute(text("INSERT INTO audit_events (id, stream_id, sequence, canonical, mac) VALUES ('e1', :stream, 1, '{}', 'm')"), {"stream": stream})
+        s.execute(text("INSERT INTO audit_events (id, stream_id, sequence, canonical, mac) VALUES ('e1', :stream, 1, :payload, 'm')"),
+                  {"stream": stream, "payload": '{"actor_id":null}'})   # the payload names no actor, so the column stays NULL
         s.execute(text("INSERT INTO transparency_heads (tree_size, log_id, root_hash, timestamp, key_id, signature) VALUES (1, :stream, 'r', 't', 'k', 's')"), {"stream": stream})
     for sql in ("UPDATE audit_events SET mac = 'x'", "UPDATE audit_events SET actor_id = 'x'", "DELETE FROM audit_events",
                 "UPDATE transparency_heads SET root_hash = 'x'", "DELETE FROM transparency_heads",

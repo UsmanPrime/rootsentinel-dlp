@@ -147,7 +147,7 @@ when a visitor account exists.
 | `sessions.last_seen_at` | nullable; written for visitor sessions at most once per 60 s |
 | Table `visitor_sessions` | `session_id` (primary key, not a foreign key), `user_id` (foreign key, unique), `created_at` (indexed), `expires_at`, `submissions_used`, `release_attempts_used`, `ended_at` |
 | `assets.synthetic` | boolean, default false. The two seed labels are set by the migration and by bootstrap |
-| `audit_events.actor_id` | nullable, indexed. Written on new events only (a backfill would be an UPDATE, which the append-only trigger forbids). It is outside the HMAC'd bytes; integrity verification checks that a non-null value equals the actor inside the payload |
+| `audit_events.actor_id` | nullable, indexed. Equal to the actor inside the payload, null only when the payload has none. Migration 0007 filled it for older events and added the binding `ck_audit_actor_bound` (a CHECK on PostgreSQL, triggers on SQLite). It is outside the HMAC'd bytes. See the actor binding section of [audit-spec.md](audit-spec.md) |
 
 A test upgrades a populated 0005 database and asserts that every foreign key, every index and every trigger, the
 append-only UPDATE and DELETE triggers included, is still present, that `UNIQUE(username)` survives and that rows are

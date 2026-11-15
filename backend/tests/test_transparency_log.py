@@ -460,8 +460,9 @@ def test_an_event_with_a_bad_mac_from_another_process_is_refused_without_poisoni
         head = s.get(AuditHead, 1)
         last = s.scalar(select(AuditEvent).where(AuditEvent.sequence == 2))
         forged = last.canonical.replace('"sequence":2', '"sequence":3').replace(last.id, "00000000-0000-4000-8000-000000000003")
-        s.execute(text("INSERT INTO audit_events (id, stream_id, sequence, resource_id, canonical, mac) VALUES (:i, :s, 3, NULL, :c, :m)"),
-                  {"i": "00000000-0000-4000-8000-000000000003", "s": head.stream_id, "c": forged, "m": "1" * 64})
+        # The column carries the payload's actor, as the database requires since migration 0007; the refusal below is for the MAC.
+        s.execute(text("INSERT INTO audit_events (id, stream_id, sequence, resource_id, actor_id, canonical, mac) VALUES (:i, :s, 3, NULL, :a, :c, :m)"),
+                  {"i": "00000000-0000-4000-8000-000000000003", "s": head.stream_id, "a": json.loads(forged)["actor_id"], "c": forged, "m": "1" * 64})
         head.sequence, head.mac = 3, "1" * 64
     assert submit(client).status_code == 503
     assert log_of(client).failure is None and log_of(client).tree.size == 2

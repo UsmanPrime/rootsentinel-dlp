@@ -187,6 +187,25 @@ the browser suite's Audit log check, and `frontend/src/lib/transparency.test.ts`
 Three event kinds were added for [visitor mode](visitor-mode.md): `VISITOR_ENTERED`, `VISITOR_ENDED` (sign out) and
 `VISITOR_EXPIRED` (written by lazy cleanup). `audit_events.actor_id` (migration 0006) repeats the payload's
 `actor_id` so a view can filter on it. It is not part of the canonical payload or the MAC, and the canonical bytes did
-not change. Verification (`check_event`, `verify_records`) fails an event whose non-null column differs from the
-payload; a null column is accepted because events written before the migration have none. Rejected requests (403, 429
-and the 404 of a disabled mode) write no event.
+not change. Rejected requests (403, 429 and the 404 of a disabled mode) write no event.
+
+### Actor binding (migration 0007)
+
+The payload is the single source of truth for the actor. The column must equal the payload's `actor_id` exactly: both
+null, or the same lowercase UUID. Three layers hold this.
+
+* The insert path (`AuditService.append`) fills the column from the actor value it placed in the payload, not from a
+  second argument.
+* Verification (`check_event`, `verify_records`, so startup and the verify endpoint) fails an event whose column differs
+  from the payload in either direction. A null column against a payload that names an actor is a mismatch.
+* The database refuses such a row. On PostgreSQL this is the CHECK constraint `ck_audit_actor_bound`
+  (`actor_id IS NOT DISTINCT FROM (canonical::jsonb ->> 'actor_id')`), which still applies if the append-only trigger is
+  switched off. SQLite cannot add a CHECK without rebuilding the table, so it uses two triggers with the same name
+  prefix, one before insert and one before update, comparing with `IS NOT` so that a JSON null and a NULL column are equal.
+
+The migration filled the column of existing events from their payloads. It reads every payload with a parser of its own
+and stops, naming the event sequence number, when a payload cannot be read or when a row already names a different
+actor. It never overwrites a value and never guesses. Only rows with a NULL column are filled. The append-only trigger
+is disabled by name for that one statement and enabled again before the transaction commits. The column is in neither
+the MAC input nor a transparency leaf, so the upgrade changes no MAC, leaf, root or proof; a test compares the root, every
+inclusion proof and the stored signed heads before and after. The downgrade removes the binding only and keeps the values.

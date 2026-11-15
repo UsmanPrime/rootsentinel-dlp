@@ -135,12 +135,11 @@ class KeyRing:
 
 
 def actor_column_matches(row, payload):
-    """The filtering column audit_events.actor_id must agree with the actor inside the HMAC'd payload.
+    """The filtering column audit_events.actor_id must equal the actor inside the HMAC'd payload, exactly.
 
-    NULL is accepted: events written before migration 0006 have no column value, and an event whose column is
-    NULL is simply never returned by a view that filters on the actor."""
-    column = getattr(row, "actor_id", None)
-    if column is not None and column != payload.actor_id:
+    Since migration 0007 the payload is the single source of truth: a NULL column is only valid when the payload
+    has no actor, and a column that names an actor the payload does not is a tamper signal. Both fail closed."""
+    if getattr(row, "actor_id", None) != payload.actor_id:
         raise ValueError("ACTOR_MISMATCH")
 
 
@@ -225,7 +224,7 @@ class AuditService:
         encoded = canonical(payload.model_dump())
         mac = mac_for(key, encoded)
         row = AuditEvent(id=payload.id, stream_id=head.stream_id, sequence=payload.sequence,
-                         resource_id=resource_id, actor_id=actor_id, canonical=encoded, mac=mac)
+                         resource_id=payload.resource_id, actor_id=payload.actor_id, canonical=encoded, mac=mac)
         s.add(row)
         head.sequence, head.mac = payload.sequence, mac
         s.flush()
