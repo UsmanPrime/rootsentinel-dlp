@@ -8,17 +8,18 @@ states what is not tested. Run results are recorded in the evidence files
 
 `.github/workflows/ci.yml` runs on every push and pull request. Actions are pinned to commit SHAs,
 checkout uses `persist-credentials: false`, and the workflow token is read-only. The nine jobs are the
-required checks on `main`.
+required checks on `main`. Security scanners run as steps inside these jobs and add no job or check name
+([CI security scanning](ci-security-scanning.md) lists what runs where).
 
 | Job | Runs |
 |---|---|
-| `backend (3.12)`, `backend (3.13)` | `pytest` in `backend` (SQLite), `scripts/fixtures.py`, `scripts/cdc_vectors.py`, `scripts/frontend_contracts.py --check`, `git diff --exit-code` |
+| `backend (3.12)`, `backend (3.13)` | `pytest` in `backend` (SQLite), `scripts/fixtures.py`, `scripts/cdc_vectors.py`, `scripts/frontend_contracts.py --check`, `git diff --exit-code`; on the 3.12 leg also the gate script tests, bandit, pip-audit, actionlint and zizmor |
 | `browser` | Builds the interface, serves it from the API (`tests.browser_server`), runs `scripts/browser_phase04.py` and `scripts/browser_phase04_negative.py`; uploads only the two sanitized JSON reports |
-| `postgres` | The same backend `pytest` suite against a disposable PostgreSQL 17 service, `git diff --exit-code` |
-| `frontend` | `npm ci`, `npm run typecheck`, `npm run format:check` (Prettier), `npm test` (Vitest), `npm run build`, `git diff --exit-code` |
+| `postgres` | The same backend `pytest` suite against a disposable PostgreSQL 17 service (image pinned by digest), `git diff --exit-code` |
+| `frontend` | `npm ci`, `npm run typecheck`, `npm run format:check` (Prettier), `npm test` (Vitest), `npm run build`, `git diff --exit-code`; also gitleaks over the full history and the working tree (before Node is installed) and `npm audit` |
 | `agent (3.12)`, `agent (3.13)` | `scripts/source_corpus.py`, agent `pytest`, `scripts/demo_agent.py`, `scripts/audit_publication.py`, `git diff --exit-code` |
 | `agent-windows` | `scripts/source_corpus.py`, agent `pytest` and `scripts/demo_agent.py` on Windows |
-| `container` | Builds the hosted image with `--build-arg ROOTSENTINEL_COMMIT=$GITHUB_SHA`, checks its size budget, startup refusal, smoke test with `--expect-commit`, unprivileged uid, server `HOME`, and restart idempotence (two seeds and the synthetic canary registered once, rule sets `rs-policy-v2` and `rs-policy-v3` activated once each) |
+| `container` | Builds the hosted image with `--build-arg ROOTSENTINEL_COMMIT=$GITHUB_SHA`, checks its size budget, startup refusal, smoke test with `--expect-commit`, unprivileged uid, server `HOME`, and restart idempotence (two seeds and the synthetic canary registered once, rule sets `rs-policy-v2` and `rs-policy-v3` activated once each); also the Trivy image scan (vulnerabilities with a fix, secrets) and the Trivy Dockerfile scan |
 
 ## 2. Unit and cryptographic tests
 
@@ -178,11 +179,13 @@ In CI: `scripts/audit_publication.py` (credential patterns, private paths, gener
 jobs, and `git diff --exit-code` after the backend, postgres, frontend and agent jobs, so a run that changes
 tracked files fails.
 
-Run during the quality review, not in CI: `bandit` and `semgrep` (Python and TypeScript static analysis),
-`pip-audit` and `npm audit` (known vulnerable dependencies), `gitleaks` (secrets in history and the working
-tree; `.gitleaksignore` records one reviewed false positive), `trivy` (image and configuration; `.trivyignore`
-records DS002, DS031 and DS026 with reasons), `hadolint` (Dockerfile), `actionlint` and `zizmor` (workflow).
-`actionlint` is not part of CI.
+Also in CI, as steps of the jobs above: `bandit` (Python static analysis), `pip-audit` and `npm audit` (known
+vulnerable dependencies), `gitleaks` (secrets in history and the working tree), `trivy` (image and Dockerfile)
+and `actionlint` and `zizmor` (workflow). Versions, thresholds, suppression registers and the override process
+are in [CI security scanning](ci-security-scanning.md).
+
+Run during the quality review only, not in CI: `semgrep` (Python and TypeScript static analysis) and `hadolint`
+(Dockerfile).
 
 ## 9. Security scenario matrix
 

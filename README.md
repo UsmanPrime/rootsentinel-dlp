@@ -216,8 +216,9 @@ GitHub Actions runs 9 jobs on every push, and all 9 must pass before `main` can 
 | `agent-windows` | Agent tests and the end to end demo on Windows |
 | `container` | Builds the Docker image, checks its size budget, that it refuses to start without an https origin and runs unprivileged, then runs the smoke test (including the deployed commit) before and after a restart |
 
-Dependency, secret and configuration scanners (bandit, semgrep, pip-audit, npm audit, gitleaks, trivy, hadolint, actionlint,
-zizmor) were run for the verification evidence; [docs/testing.md](docs/testing.md) lists them.
+Security scanners (bandit, pip-audit, npm audit, gitleaks, trivy, actionlint, zizmor) run as steps inside these jobs;
+[docs/ci-security-scanning.md](docs/ci-security-scanning.md) lists what runs where, the thresholds and the suppression process.
+Semgrep and hadolint were run for the verification evidence only; [docs/testing.md](docs/testing.md) lists them.
 
 ## Limitations
 
@@ -311,6 +312,7 @@ rootsentinel-dlp/
 | [Demo runbook](docs/demo-runbook.md) | Keep-alive, budget checks and fallbacks for the grading window |
 | [Developer guide](docs/developer-guide.md) | Toolchain, storage rules, repository rules |
 | [Testing](docs/testing.md) | Test levels, CI jobs and scanners |
+| [CI security scanning](docs/ci-security-scanning.md) | Scanners in CI: placement, thresholds, suppressions, override process |
 | [Requirements](docs/requirements.md) | Course requirements and traceability |
 | [Research](docs/research.md) | References |
 | [Verification evidence](docs/evidence/README.md) | Measured results, test and scanner records |
