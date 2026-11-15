@@ -167,6 +167,30 @@ evaluate has no entry, which is different from an entry without matches. The con
 of a scan is stored with the scan (`scan_evaluations.profiles`), so a recorded decision can always be
 explained from its own record.
 
+## Canary tokens (rs-canary-v1)
+
+The canary check is not an asset profile. It has no registry rows, no fingerprints and no asset side: it reads the
+upload alone, and only under `rs-policy-v3`. One bytes regular expression `RSC1-[A-Z2-7]{26}` finds candidates in the
+whole content, each distinct candidate is hashed once (`SHA-256(b"rootsentinel-canary-v1\x00" + candidate)`), and the hashes
+are looked up in one query per 500 candidates among the active registered hashes. An upload with no candidate makes no
+query. The rule, the evidence shape and the limits are in the [policy specification](policy-spec.md#rs-policy-v3) and
+[canary tokens](canary-tokens.md).
+
+Measured the way the content-defined numbers are (`scripts/benchmark_cdc.py`, median of 7 scans, a disposable local
+gateway with SQLite, the same machine, one after the other). The first column is the commit before this change under
+`rs-policy-v2`, the last is the same commit measured again to show the run-to-run spread.
+
+| Input | Before (v2) | After (v3) | Before again (v2) |
+|---|---|---|---|
+| 64 KiB, unrelated | 0.066 s | 0.055 s | 0.051 s |
+| 64 KiB, shifted copy | 0.052 s | 0.074 s | 0.052 s |
+| 1 MiB, unrelated | 0.407 s | 0.391 s | 0.361 s |
+| 1 MiB, shifted copy | 0.379 s | 0.401 s | 0.398 s |
+
+The difference between before and after is inside the difference between two runs of the same code (about 0.04 s). The
+canary scan alone, measured in process, takes 0.02 ms for 64 KiB and 0.3 ms for 1 MiB, with or without one token in the
+content. These numbers are from one development machine and say nothing about the constrained hosted instance.
+
 ## Evidence bounds
 
 At most 1,000 matching versions and 100,000 combined source and outbound references, for each profile.

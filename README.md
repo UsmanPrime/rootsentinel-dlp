@@ -90,8 +90,12 @@ allowed files without the agent.
 * **Content defined chunks for shifted copies.** A second detection profile, `rs-cdc-gear-v1`, cuts files where their content
   says so (FastCDC with a gear table derived from SHA-256), so a copy with bytes added or removed in front still shares
   chunks with the original. Policy rule set `rs-policy-v2` evaluates both profiles and blocks at 2,048 shared bytes by
-  default; rule set `rs-policy-v1` keeps the earlier behaviour unchanged. The hosted demo starts on v2; an administrator
+  default; rule set `rs-policy-v1` keeps the earlier behaviour unchanged. The hosted demo starts on v3, which is v2 plus canary tokens; an administrator
   chooses the rule set on the Policies page. See the [policy spec](docs/policy-spec.md).
+* **Canary tokens.** An administrator creates a honeytoken and plants its decoy document. Under rule set `rs-policy-v3` any
+  scan whose content contains an active token is blocked with the reason `CANARY_TOKEN_MATCHED`, whatever the thresholds,
+  and no role can bypass it. Only a hash of the token is stored, and the token is shown once. See
+  [canary tokens](docs/canary-tokens.md).
 * **Verdicts that explain themselves.** Each transfer shows the rule that decided it, every matching asset with its matched
   bytes, matched chunks and share of the file for each detection profile, and the policy version, rule set and thresholds
   it was judged by.
@@ -222,6 +226,9 @@ zizmor) were run for the verification evidence; [docs/testing.md](docs/testing.m
   the start still hides a file, and the tests still assert that. Under v2 the miss is closed for content that has cut
   points. Repetitive content without one, files of very few chunks, and asset versions registered before the profile
   existed (raw bytes are not stored, so they need a new version) can still be missed.
+* **Canary tokens find plain text only.** Content in UTF-16 or another encoding, base64, compressed or archived content, a
+  token that was retyped with a mistake, and text in a screenshot are not found, and a token that was seen once should be
+  revoked. See the limitations in [canary tokens](docs/canary-tokens.md#limitations).
 * **Content defined scanning costs CPU.** The chunker is pure Python: about 1.7 seconds for a 1 MiB upload on 0.15 CPU, against
   0.4 seconds or less for inputs up to 64 KiB.
 * **One worker.** Rate limits, processing slots and audit ordering assume a single process.
@@ -281,6 +288,7 @@ rootsentinel-dlp/
 | [Cryptographic spec](docs/cryptographic-spec.md) | Hash profile, block layout, Merkle trees |
 | [Detection spec](docs/detection-spec.md) | Matching rules and the misses we test for |
 | [Policy spec](docs/policy-spec.md) | Versioned policies and thresholds |
+| [Canary tokens](docs/canary-tokens.md) | Honeytokens: user guide, what is stored, limitations |
 | [Transfer spec](docs/transfer-spec.md) | Snapshot, release and transfer states |
 | [Audit spec](docs/audit-spec.md) | HMAC chain, keys, checkpoints and the transparency log |
 | [Staging spec](docs/staging-spec.md) | Agent behaviour, provisioning and crash recovery |

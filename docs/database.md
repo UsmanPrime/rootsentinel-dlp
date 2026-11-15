@@ -152,3 +152,33 @@ when a visitor account exists.
 A test upgrades a populated 0005 database and asserts that every foreign key, every index and every trigger, the
 append-only UPDATE and DELETE triggers included, is still present, that `UNIQUE(username)` survives and that rows are
 unchanged.
+
+## Migration 0007: audit actor binding
+
+Follows `0006`. It changes no existing row except to fill `audit_events.actor_id` where it is NULL, and it adds one
+constraint. The column is in neither the MAC input nor a transparency leaf, so no MAC, leaf, root or proof changes.
+
+| Step | Definition |
+|---|---|
+| Read | Every row's payload is read with a parser inside the migration file (`json.loads`, a dict with an `actor_id` key whose value is null or a lowercase canonical UUID). The migration imports no application code |
+| Refuse | A payload that cannot be read, or a row whose column already names a different actor, stops the upgrade with the event sequence number. Nothing is overwritten or guessed |
+| Fill | Only rows with a NULL column, only from their payload. The append-only trigger is disabled by name for that one statement and enabled again before the commit (PostgreSQL: `ALTER TABLE ... DISABLE TRIGGER immutable_audit_events`, never `ALL`; SQLite: the update trigger is dropped and recreated from its stored definition) |
+| Bind | PostgreSQL: CHECK `ck_audit_actor_bound` (`actor_id IS NOT DISTINCT FROM (canonical::jsonb ->> 'actor_id')`). SQLite: triggers `ck_audit_actor_bound_insert` and `ck_audit_actor_bound_update` that compare with `IS NOT` |
+| Downgrade | Drops the binding only and keeps the filled values |
+
+Tests cover the backfill, an unsound row aborting the upgrade with the table unchanged, the database refusing a
+mismatched or NULL actor in both directions, the append-only triggers still holding, a downgrade and upgrade round trip,
+an empty database, and byte equality of the stored heads, the root and every inclusion proof before and after.
+
+## Migration 0008: canary tokens
+
+Follows `0007`. One table and its guard. No existing table changes: the evidence of a match is stored in
+`scan_evaluations.profiles`, and `policy_versions` already carries `rule_set` and `cdc_threshold`.
+
+| Change | Definition |
+|---|---|
+| Table `canary_tokens` | `id` (primary key), `label` (up to 64 characters), `token_hash` (64 hex characters, unique), `synthetic` (boolean, default false), `created_by` (foreign key to `users.id`), `created_at`, `revoked_at` (nullable). There is no plaintext column |
+| Guard | An UPDATE is allowed only when `revoked_at` goes from NULL to a value and every other column is unchanged. Any other UPDATE and every DELETE is rejected. PostgreSQL: function and trigger `canary_tokens_guard`. SQLite: triggers `canary_tokens_revoke_only` and `canary_tokens_no_delete` |
+| Check | `ck_canary_hash_length`: `length(token_hash) = 64` |
+
+The downgrade drops the table and with it the registered hashes, so it is for disposable test databases.

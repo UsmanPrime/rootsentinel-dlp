@@ -176,8 +176,12 @@ subdomains) is added only when hosted. See [frontend](frontend.md#content-securi
 * Bootstrap also does two things once per database. A seed registered before the content-defined profile existed gets that
   profile's fingerprints (`profiles: seed assets given missing fingerprints=N` in the log), because only seeds have their bytes in
   the image; every other asset needs a new version. And while the migration's own policy 1 is still active, bootstrap activates
-  policy rule set `rs-policy-v2` (`policy: rule set rs-policy-v2 activated`). After that the rule set is the administrators' choice
-  on the Policies page and no restart changes it. Both steps make database calls only during startup.
+  policy rule set `rs-policy-v2` (`policy: rule set rs-policy-v2 activated`). It also registers the public synthetic canary
+  (`canary: synthetic sample registered=True`), and while the active policy is policy 2 written by its own system identity, it
+  activates `rs-policy-v3` (`policy: rule set rs-policy-v3 activated`). A fresh database therefore ends on policy 3. A database that
+  is already on policy 2 gains policy 3 and one `POLICY_CHANGED` event on the first start of the new version. After that the rule
+  set is the administrators' choice on the Policies page and no restart changes it. These steps make database calls only
+  during startup.
 
 ### What you must do yourself (checklist)
 

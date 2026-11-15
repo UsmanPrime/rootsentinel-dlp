@@ -17,6 +17,7 @@ and native HTML components avoid a framework migration or a charting runtime.
 | `/incidents`, `/incidents/:id` | Investigation, history, sanitized JSON export | ADMIN/ANALYST |
 | `/audit` | Sequence-based events, verification, checkpoints | ADMIN/ANALYST; ADMIN checkpoint |
 | `/policies` | Active policy and immutable history | All read active; ADMIN changes; history privileged |
+| `/canaries` | Canary tokens: list, create (token and decoy shown once, copy, decoy download), revoke with confirmation | ADMIN/ANALYST read; ADMIN create and revoke; denied to visitors |
 | `/guide` | Explicit synthetic operations and educational links | Role-aware; full guided setup requires ADMIN |
 
 Any other path inside the workspace shows a "Page not found" state with a link to the
