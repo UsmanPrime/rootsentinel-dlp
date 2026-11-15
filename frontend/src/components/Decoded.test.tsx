@@ -5,6 +5,7 @@ import { Evidence } from "./Evidence";
 import {
   assetEvidence,
   CDC_PROFILE,
+  comparison,
   decodedEvidence,
   decodedSentence,
   FIXED_PROFILE,
@@ -271,6 +272,17 @@ describe("evidence found inside base64 (rs-policy-v4)", () => {
       ),
     );
     expect(document.body.textContent ?? "").toContain("Block threshold met");
+  });
+  it("compares the file itself with the thresholds and says when the decision rests on decoded content", () => {
+    expect(comparison(scan([segment]), undefined)).toBe(
+      "No protected block or chunk of the file itself matched. The decision rests on content found inside base64.",
+    );
+    expect(comparison(scan([]), undefined)).toBe(
+      "No protected block or chunk matched this file.",
+    );
+    expect(comparison(scan([], "RESCAN_LIMIT_EXCEEDED"), undefined)).toContain(
+      "exceeded the decoder's bound",
+    );
   });
   it("words the decoder limit as a block, never an allow", () => {
     expect(reasonText.RESCAN_LIMIT_EXCEEDED).toContain(

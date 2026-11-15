@@ -193,7 +193,12 @@ export function comparison(
     return "A registered canary token was found, so thresholds do not apply.";
   if (reason === "EXACT_PROTECTED_FILE")
     return "Exact matches block regardless of the thresholds.";
-  if (!entries.length) return "No protected block or chunk matched this file.";
+  if (reason === "RESCAN_LIMIT_EXCEEDED")
+    return "The decoded size of this file exceeded the decoder's bound, so it is blocked whatever the thresholds are.";
+  if (!entries.length)
+    return decodedEvidence(scan).length
+      ? "No protected block or chunk of the file itself matched. The decision rests on content found inside base64."
+      : "No protected block or chunk matched this file.";
   const evaluated = profileEvidence(scan).map((p) => p.profile_id);
   const fixed = largestFor(entries, FIXED_PROFILE);
   const parts = [

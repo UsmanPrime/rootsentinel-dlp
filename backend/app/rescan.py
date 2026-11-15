@@ -30,7 +30,10 @@ BUDGET_FACTOR = 4
 STANDARD = "standard"
 URL_SAFE = "url-safe"
 
-_TOKEN = re.compile(rb"[A-Za-z0-9+/_-]+={0,2}")
+# A run starts with a token of at least MIN_LINE characters (shorter tokens are neither runs nor first lines of a wrapped
+# block), which keeps the loop below away from the many short tokens of ordinary text and binary data.
+_TOKEN = re.compile(rb"[A-Za-z0-9+/_-]{%d,}={0,2}" % MIN_LINE)
+_LINE = re.compile(rb"[A-Za-z0-9+/_-]+={0,2}")
 _SEPARATE = re.compile(rb"[+/]")
 _URL_ONLY = re.compile(rb"[_-]")
 _NEWLINE = (b"\r\n", b"\n")
@@ -126,7 +129,7 @@ def _wrapped_block(buf: bytes, start: int, end: int) -> Run | None:
         if newline is None:
             break
         line_start = stop + len(newline)
-        found = _TOKEN.match(buf, line_start)
+        found = _LINE.match(buf, line_start)
         if found is None:
             break
         text = found.group()
