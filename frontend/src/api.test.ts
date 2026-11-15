@@ -5,6 +5,7 @@ import {
   ApiError,
   fixture,
   jsonBody,
+  mimeBase64,
   SYNTHETIC_CANARY_TOKEN,
   sourceSample,
 } from "./api";
@@ -91,6 +92,29 @@ describe("HTTP boundary", () => {
     );
     // Same format as the server's tokens: RSC1- and 26 base32 characters.
     expect(SYNTHETIC_CANARY_TOKEN).toMatch(/^RSC1-[A-Z2-7]{26}$/);
+  });
+  it("builds the encoded fixtures byte for byte as fixtures/base64 and the server's generator", () => {
+    // scripts/base64_fixtures.py: base64 wrapped at 76 characters with LF. The first is the visitor fixture file.
+    const source = fixture("source_base64");
+    expect(source.byteLength).toBe(9394);
+    expect(createHash("sha256").update(source).digest("hex")).toBe(
+      "4fd0f27e7bcd2422a338f51d971246c80100db98f6de67734e227520ac974391",
+    );
+    const canary = fixture("canary_base64");
+    expect(canary.byteLength).toBe(276);
+    expect(createHash("sha256").update(canary).digest("hex")).toBe(
+      "d972ac2425361adb5085fa1b0d617da8cbadc0ed1692c9907b6ac8749cf9e837",
+    );
+    // Decoding gives back the plain fixtures, and no token appears in the encoded text.
+    expect(
+      Buffer.from(new TextDecoder().decode(canary), "base64").equals(
+        Buffer.from(fixture("canary")),
+      ),
+    ).toBe(true);
+    expect(new TextDecoder().decode(canary)).not.toContain(
+      SYNTHETIC_CANARY_TOKEN,
+    );
+    expect(mimeBase64("A".repeat(57))).toBe("QUFB".repeat(19) + "\n");
   });
   it("builds the source sample byte for byte as the server's seed asset", () => {
     // The same constant as SOURCE_SAMPLE_SHA256 in backend/app/synthetic.py.

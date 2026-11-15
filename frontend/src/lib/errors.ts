@@ -73,8 +73,10 @@ export const reasonText: Record<string, string> = {
     "Matching bytes for a protected asset meet the active policy threshold.",
   CDC_THRESHOLD_MET:
     "Content-defined chunks shared with a protected asset meet the active policy threshold.",
+  RESCAN_LIMIT_EXCEEDED:
+    "The base64 content was larger than the decoder's bound, so the file could not be fully checked. It is blocked, never allowed.",
   NO_QUALIFYING_MATCH:
-    "No match met the blocking policy. Re-encoded or compressed content can evade raw-byte matching.",
+    "No match met the blocking policy. Content in other encodings, or compressed or encrypted, can evade matching.",
   RELEASE_WINDOW_EXPIRED: "The snapshot retention window has expired.",
   REVISIONS_CHANGED: "The policy or registry changed after this evaluation.",
   SERVER_SEND_COMPLETED:

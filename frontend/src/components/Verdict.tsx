@@ -39,7 +39,10 @@ export function coverageShare(match: {
  * an older contract has none, and then the fixed profile's entry is derived from the block matches.
  */
 export function profileEvidence(scan: ScanView): ProfileEvidence[] {
-  const listed = scan.detection.profiles ?? [];
+  // Entries that carry an encoding describe content found inside base64 (rs-policy-v4); they are listed apart.
+  const listed = (scan.detection.profiles ?? []).filter(
+    (profile) => !profile.encoding,
+  );
   if (listed.length) return listed;
   return [
     {
@@ -63,6 +66,51 @@ export function canaryMatches(scan: ScanView) {
     (scan.detection.profiles ?? []).find((p) => p.profile_id === CANARY_PROFILE)
       ?.matches ?? []
   );
+}
+
+/**
+ * The evidence of content found inside base64 (rule set rs-policy-v4): one entry per distinct decoded segment that
+ * matched, plus one per depth that combined several segments. Aggregates come first. The server shows at most 64.
+ */
+export function decodedEvidence(scan: ScanView): ProfileEvidence[] {
+  return (scan.detection.profiles ?? []).filter((profile) => profile.encoding);
+}
+
+/** The number of further decoded entries the server stored but did not show (carried by the last shown one). */
+export function omittedDecoded(scan: ScanView): number {
+  return decodedEvidence(scan).reduce(
+    (sum, entry) => sum + (entry.encoding?.omitted_after ?? 0),
+    0,
+  );
+}
+
+/** One line about a decoded entry: where the encoded text sits, how it was decoded and what matched in it. */
+export function decodedSentence(entry: ProfileEvidence): string {
+  const info = entry.encoding!;
+  const name = PROFILE_NAMES[entry.profile_id]?.name ?? entry.profile_id;
+  const matched = entry.matches.reduce(
+    (best, match) => Math.max(best, match.matched_bytes),
+    0,
+  );
+  if (info.aggregate)
+    return `${name}: ${bytes(matched)} matched in total across ${info.occurrences} base64 segments at depth ${info.depth}, judged together. The file itself and other depths are never added in.`;
+  const place = info.encoded_span
+    ? `bytes ${info.encoded_span[0].toLocaleString()} to ${info.encoded_span[1].toLocaleString()} of the submitted file`
+    : "the submitted file";
+  const how = [
+    info.depth === 2 ? "base64 inside base64" : "base64",
+    info.variant ? `${info.variant} alphabet` : "",
+    info.shift ? `alignment shift ${info.shift}` : "",
+    info.decoded_length !== null && info.decoded_length !== undefined
+      ? `${bytes(info.decoded_length)} decoded`
+      : "",
+    (info.occurrences ?? 1) > 1 ? `${info.occurrences} identical segments` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  if (entry.profile_id === "rs-canary-v1")
+    return `${name}: a registered canary token was found inside encoded content at ${place} (${how}). The token is never stored or shown.`;
+  return `${name}: ${bytes(matched)} matched inside encoded content at ${place} (${how}).`;
 }
 
 export type ProfileRow = {
@@ -174,6 +222,8 @@ const RULES: Record<string, string> = {
     "Block threshold met: one protected asset matched at least the policy's minimum number of bytes in fixed blocks.",
   CDC_THRESHOLD_MET:
     "Content-defined threshold met: one protected asset matched at least the policy's minimum number of bytes in content-defined chunks. Fixed blocks did not reach their threshold.",
+  RESCAN_LIMIT_EXCEEDED:
+    "Decode limit exceeded: the base64 content of this file was larger than the decoder's bound, so it could not be fully checked and is blocked rather than allowed.",
   NO_QUALIFYING_MATCH:
     "No qualifying match: no protected asset reached a policy threshold.",
   INVALID_EVALUATION_CONTEXT:
@@ -233,6 +283,19 @@ export function VerdictExplanation({
             )
             .join("; ")}
           .
+        </p>
+      )}
+      {decodedEvidence(scan).length > 0 && (
+        <p className="help-text">
+          Some of the evidence was found inside base64 encoded content, decoded
+          up to two levels:{" "}
+          {decodedEvidence(scan)
+            .slice(0, 3)
+            .map((entry) => decodedSentence(entry))
+            .join(" ")}
+          {omittedDecoded(scan) > 0
+            ? ` ${omittedDecoded(scan)} further decoded entries are not shown.`
+            : ""}
         </p>
       )}
       <dl className="why-facts">
