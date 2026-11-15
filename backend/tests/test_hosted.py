@@ -318,7 +318,8 @@ def test_bootstrap_is_idempotent_prints_no_secrets_and_seeds_through_the_audit_c
         assert system_user.enabled is False and system_user.role == "ADMIN"
         ring = KeyRing.load(system[0].audit_key_file)
         assert hosted_audit(system, ring, s)["valid"] is True
-    assert (system[0].checkpoint_root / "checkpoint-0000000003.json").exists()
+    # The checkpoint is named by the head sequence: five events (two seeds, the synthetic canary, two policy changes).
+    assert (system[0].checkpoint_root / "checkpoint-0000000005.json").exists()
 
 
 def hosted_audit(system, ring, s):
