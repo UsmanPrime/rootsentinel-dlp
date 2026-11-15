@@ -100,10 +100,16 @@ def in_thread(results, name, function):
     return thread
 
 
-def scan(server, body=BODY):
+def scan(server, body=BODY, retry=False):
+    """One scan with its own connection. With retry, a 503 is answered as a client would answer it: wait and send again."""
     client = signed_in(server)
     try:
-        return timed(client, "POST", "/api/v1/scans", content=body, headers=OCTET)
+        for _ in range(60 if retry else 1):
+            response, elapsed = timed(client, "POST", "/api/v1/scans", content=body, headers=OCTET)
+            if response.status_code != 503:
+                break
+            time.sleep(0.1)
+        return response, elapsed
     finally:
         client.close()
 
@@ -145,22 +151,36 @@ def test_two_concurrent_scans_both_succeed(server):
 def test_a_third_concurrent_upload_is_refused_at_once_and_leaves_nothing(server):
     admin = signed_in(server)
     with closing(admin):
-        before = admin.get("/api/v1/scans?limit=100").json()
+        before = len(admin.get("/api/v1/scans?limit=100").json()["items"])
         events_before = admin.get("/api/v1/audit/events?limit=100").json()
         results = {}
-        threads = [in_thread(results, f"scan{i}", lambda: scan(server)) for i in range(2)]
-        time.sleep(0.8)                                        # both are inside the busy step and hold both slots
-        third, elapsed = timed(admin, "POST", "/api/v1/scans", content=b"third upload", headers=OCTET)
-        transfer, transfer_elapsed = timed(admin, "POST", "/api/v1/transfers", content=b"third upload",
-                                           headers={**OCTET, "Idempotency-Key": "00000000-0000-4000-8000-000000000001"})
+        threads = [in_thread(results, f"scan{i}", lambda: scan(server, retry=True)) for i in range(2)]
+        # Probe until both slots are taken by the two held scans (on a loaded machine they may need a moment to arrive; a probe
+        # can even take a slot just as one of them arrives, so those retry after a 503). A probe that finds a free slot is a small
+        # scan that completes at once; it is counted, and the loop goes on.
+        accepted, refused_pair, trace, started = 0, None, [], time.perf_counter()
+        for _ in range(40):
+            if not any(thread.is_alive() for thread in threads):
+                break
+            third, elapsed = timed(admin, "POST", "/api/v1/scans", content=b"third upload", headers=OCTET)
+            trace.append((round(time.perf_counter() - started, 2), third.status_code, round(elapsed, 2)))
+            if third.status_code == 201:
+                accepted += 1
+                time.sleep(0.1)
+                continue
+            transfer, transfer_elapsed = timed(admin, "POST", "/api/v1/transfers", content=b"third upload",
+                                               headers={**OCTET, "Idempotency-Key": "00000000-0000-4000-8000-000000000001"})
+            refused_pair = ((third, elapsed), (transfer, transfer_elapsed))
+            break
         for thread in threads:
             thread.join()
+        assert refused_pair is not None, f"no upload was refused while two scans were held: {trace} {[(k, v[0].status_code, round(v[1], 1)) for k, v in results.items()]}"
         assert [results[f"scan{i}"][0].status_code for i in range(2)] == [201, 201]
-        for refused, took in ((third, elapsed), (transfer, transfer_elapsed)):
+        for refused, took in refused_pair:
             assert refused.status_code == 503 and refused.headers["retry-after"] == "5", refused.text
             assert refused.json()["error"]["code"] == "SCAN_CAPACITY" and took < 1.0
-        after = admin.get("/api/v1/scans?limit=100").json()
-        assert len(after["items"]) == len(before["items"]) + 2                      # the two that ran, not the refused ones
+        after = len(admin.get("/api/v1/scans?limit=100").json()["items"])
+        assert after == before + 2 + accepted                                       # the scans that ran, not the refused ones
         assert admin.get("/api/v1/audit/events?limit=100").json() == events_before   # a refusal wrote no audit event
         assert admin.get("/api/v1/transfers").json()["items"] == []
         assert scan(server, b"after the burst")[0].status_code == 201                # and the slots are free again

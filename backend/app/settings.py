@@ -28,9 +28,9 @@ def build_commit(environ=None) -> str:
     return "unknown"
 
 
-# The upload cap is a memory bound. Decoding an upload (rs-policy-v4) holds up to about 60 MiB of memory per MiB of
-# worst-case input (noise made of short base64 runs, measured), and two scans can run at once, so 2 MiB at most:
-# 2 x 2 MiB x 60 MiB = about 240 MiB, plus about 110 MiB for the process, stays under the 512 MB of the hosted plan.
+# The upload cap is a memory bound. Scanning an upload under rs-policy-v4 holds up to about 65 MiB of memory per MiB of
+# worst-case input (noise made of 32 character base64 runs, measured with tracemalloc), and two scans can run at once, so
+# 2 MiB at most: 2 x 2 MiB x 65 MiB = about 260 MiB, plus about 110 MiB for the process, stays under the 512 MB of the plan.
 # The default is the hosted value. The cap is checked when the configuration loads; the service refuses to start above it.
 DEFAULT_UPLOAD_BYTES = 1048576
 MAX_UPLOAD_BYTES = 2097152
@@ -127,7 +127,7 @@ class Settings:
             object.__setattr__(self, "commit", "unknown")
         if not 1024 <= self.max_upload_bytes <= MAX_UPLOAD_BYTES:
             raise ValueError(f"ROOTSENTINEL_MAX_UPLOAD_BYTES must be 1024 through {MAX_UPLOAD_BYTES} bytes (2 MiB); got {self.max_upload_bytes}. "
-                             "The cap is also a memory bound: a worst-case encoded upload takes about 60 MiB of memory per MiB, "
+                             "The cap is also a memory bound: a worst-case encoded upload takes about 65 MiB of memory per MiB, "
                              "so a higher cap needs a larger instance (see docs/deployment.md)")
         if not 1 <= self.transfer_rate_per_minute <= 120:
             raise ValueError("Transfer rate must be 1 through 120 per minute")
