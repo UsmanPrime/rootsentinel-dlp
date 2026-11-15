@@ -1,14 +1,15 @@
-# Reviewed trivy findings for this repository. Each entry has a reason; remove an entry when its reason stops holding.
+# Reviewed trivy findings for this repository. Format: the comment block above an entry carries
+# 'Reason: ...' and 'Review: YYYY-MM-DD' (at most 30 days ahead when set); consecutive entries share one block.
+# Remove an entry when its reason stops holding. The IDs here are Dockerfile misconfiguration checks.
 
-# DS002 (no USER instruction): by design. The entrypoint starts as root only to copy the two platform secret files
-# into a private 0600 location, then runs every other command as uid 10001 through setpriv. The CI container job
-# asserts that the server process runs as uid 10001.
+# Reason: DS002 (no USER instruction) is by design. The entrypoint starts as root only to copy the two platform secret files into a private 0600 location, then runs every other command as uid 10001 through setpriv. The container CI job asserts that the server process runs as uid 10001.
+# Review: 2026-12-15
 DS002
 
-# DS031 (secret in ENV): false positive. ROOTSENTINEL_AUDIT_KEY_FILE holds a file path, not key material; the key
-# arrives at run time as a platform secret file and is never baked into the image.
+# Reason: DS031 (secret in ENV) is a false positive. ROOTSENTINEL_AUDIT_KEY_FILE holds a file path, not key material; the key arrives at run time as a platform secret file and is never baked into the image.
+# Review: 2026-12-15
 DS031
 
-# DS026 (no HEALTHCHECK): the hosting platform probes /health itself, and the Host allow-list means a generic
-# in-container probe would need the public origin as its Host header.
+# Reason: DS026 (no HEALTHCHECK) is accepted. The hosting platform probes /health itself, and the Host allow-list means a generic in-container probe would need the public origin as its Host header.
+# Review: 2026-12-15
 DS026

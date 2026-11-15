@@ -1,0 +1,2 @@
+# Reviewed pip-audit suppressions. One entry per line: ID | review date (YYYY-MM-DD, at most 30 days ahead) | reason
+# The ID is the advisory ID or any alias that pip-audit reports. There are no entries today.

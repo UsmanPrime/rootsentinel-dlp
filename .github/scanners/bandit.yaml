@@ -1,0 +1,3 @@
+# Bandit configuration for the CI gate. No test is skipped here: a skip would hide a rule for every file.
+# A single reviewed exception goes in bandit-inline.txt with its path, rule, review date and reason.
+skips: []
