@@ -151,7 +151,7 @@ def rescan_upload(s, data: bytes, revision: int, *, budget: int | None = None) -
                     encoded_span=layer.first.span, decoded_length=layer.first.length, occurrences=layer.occurrences)}))
     omitted = max(0, len(entries) - MAX_DECODED_ENTRIES)
     shown = entries[:MAX_DECODED_ENTRIES]
-    if omitted:
+    if omitted and shown:
         shown[-1] = shown[-1].model_copy(update={"encoding": shown[-1].encoding.model_copy(update={"omitted_after": omitted})})
     return RescanResult(result_layers, views, shown, omitted)
 

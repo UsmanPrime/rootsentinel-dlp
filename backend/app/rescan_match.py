@@ -45,13 +45,13 @@ def layer_keys(data: bytes) -> LayerKeys:
     size = len(data)
     if size <= CHUNK_SIZE:
         digest = sha256(data).hexdigest()
-        fixed = ((0, size, digest),)
+        fixed = ((0, size, digest),) if size else ()
     else:
         fingerprint = fingerprint_bytes(data)
         digest = fingerprint.manifest.file_sha256
         fixed = tuple((c.index, c.length, c.sha256) for c in fingerprint.chunks)
     if size <= cdc.MIN_SIZE:
-        content = ((0, size, digest),)
+        content = ((0, size, digest),) if size else ()
     else:
         content = tuple((c.offset, c.length, c.sha256) for c in cdc.cdc_chunks(data))
     candidates: dict = {}
