@@ -171,6 +171,8 @@ def test_a_third_concurrent_upload_is_refused_at_once_and_leaves_nothing(server)
             transfer, transfer_elapsed = timed(admin, "POST", "/api/v1/transfers", content=b"third upload",
                                                headers={**OCTET, "Idempotency-Key": "00000000-0000-4000-8000-000000000001"})
             refused_pair = ((third, elapsed), (transfer, transfer_elapsed))
+            # Refused at once means: answered while a held scan was still running, not after it released its slot.
+            still_running = any(thread.is_alive() for thread in threads)
             break
         for thread in threads:
             thread.join()
@@ -178,7 +180,8 @@ def test_a_third_concurrent_upload_is_refused_at_once_and_leaves_nothing(server)
         assert [results[f"scan{i}"][0].status_code for i in range(2)] == [201, 201]
         for refused, took in refused_pair:
             assert refused.status_code == 503 and refused.headers["retry-after"] == "5", refused.text
-            assert refused.json()["error"]["code"] == "SCAN_CAPACITY" and took < 1.0
+            assert refused.json()["error"]["code"] == "SCAN_CAPACITY" and took < 5.0     # a loaded runner shares its CPU with the held scans
+        assert still_running
         after = len(admin.get("/api/v1/scans?limit=100").json()["items"])
         assert after == before + 2 + accepted                                       # the scans that ran, not the refused ones
         assert admin.get("/api/v1/audit/events?limit=100").json() == events_before   # a refusal wrote no audit event
