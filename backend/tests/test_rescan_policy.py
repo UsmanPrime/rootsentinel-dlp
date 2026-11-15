@@ -352,7 +352,7 @@ def test_v4_without_a_rescan_is_indeterminate_never_allow(system):
     assert evaluate(view.detection, policy).outcome == "INDETERMINATE"
     assert evaluate(view.detection, policy, rescan=rescan_eval.EMPTY).outcome == "ALLOW"
     assert evaluate(view.detection, policy, rescan=rescan_eval.LIMIT).outcome == "BLOCK"
-    assert evaluate(None, policy, rescan=rescan_eval.LIMIT).outcome == "ALLOW"   # v3 does not look at a rescan
+    assert evaluate(None, policy, rescan=rescan_eval.EMPTY).outcome == "INDETERMINATE"
     assert evaluate(view.detection, policy.model_copy(update={"rule_set": RULE_SET_V3}), rescan=rescan_eval.LIMIT).outcome == "ALLOW"   # v3 does not look at a rescan
 
 
