@@ -322,6 +322,7 @@ DENIED_TO_VISITORS = {
     ("GET", "/api/v1/transparency/key"), ("GET", "/api/v1/transparency/sth"), ("POST", "/api/v1/transparency/sth"),
     ("GET", "/api/v1/transparency/sth/{size}"), ("GET", "/api/v1/transparency/proof/inclusion"),
     ("GET", "/api/v1/transparency/proof/consistency"),
+    ("POST", "/api/v1/canaries"), ("GET", "/api/v1/canaries"), ("POST", "/api/v1/canaries/{canary_id}/revoke"),
 }
 
 
@@ -341,7 +342,7 @@ def test_every_registered_route_is_classified_for_visitors(env):
 def test_a_visitor_gets_403_on_every_route_outside_the_allowlist_and_nothing_is_audited(env):
     visitor = env.visitor()
     before = env.sequence()
-    ids = {"asset_id": str(uuid4()), "version_id": str(uuid4()), "index": 0, "size": 1, "identifier": str(uuid4())}
+    ids = {"asset_id": str(uuid4()), "version_id": str(uuid4()), "index": 0, "size": 1, "identifier": str(uuid4()), "canary_id": str(uuid4())}
     for method, path in sorted(DENIED_TO_VISITORS):
         response = visitor.request(method, path.format(**ids), content=b"x", headers=OCTET if method != "GET" else {})
         assert response.status_code == 403 and response.json()["error"]["code"] == "FORBIDDEN", (method, path, response.status_code)

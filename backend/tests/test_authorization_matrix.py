@@ -67,6 +67,10 @@ ACCESS = {
     ("get", "/api/v1/transparency/proof/inclusion"): PRIVILEGED,
     ("get", "/api/v1/transparency/proof/consistency"): PRIVILEGED,
     ("get", "/api/v1/overview"): ANY,
+    # Canary tokens (rule set rs-policy-v3): administrators create and revoke, analysts also list; visitors are denied.
+    ("post", "/api/v1/canaries"): ADMIN_ONLY,
+    ("get", "/api/v1/canaries"): PRIVILEGED,
+    ("post", "/api/v1/canaries/{canary_id}/revoke"): ADMIN_ONLY,
     # Visitor mode (Chunk V). Entry is public (404 while the mode is off); the visitor views belong to visitors only.
     ("post", "/api/v1/auth/visitor"): PUBLIC,
     ("get", "/api/v1/visitor/audit/events"): VISITOR_ONLY,
@@ -116,11 +120,12 @@ def world(system, credentials):
     asset = admin.post("/api/v1/assets?label=Matrix", content=PROTECTED, headers=OCTET).json()
     spare = admin.post("/api/v1/assets?label=Spare", content=PROTECTED + b"x", headers=OCTET).json()
     scan = employee.post("/api/v1/scans", content=BENIGN, headers=OCTET).json()
+    canary = admin.post("/api/v1/canaries", json={"label": "matrix-canary"}).json()
     allowed = employee.post("/api/v1/transfers", content=BENIGN, headers={**OCTET, "Idempotency-Key": str(uuid4())}).json()
     blocked = employee.post("/api/v1/transfers", content=PROTECTED, headers={**OCTET, "Idempotency-Key": str(uuid4())}).json()
     assert allowed["state"] == "ALLOWED" and blocked["state"] == "BLOCKED"
     ids = {"asset_id": asset["asset_id"], "version_id": asset["id"], "index": 0, "scan_id": scan["id"],
-           "transfer": allowed["id"], "incident": blocked["incident_id"], "spare": spare["asset_id"]}
+           "transfer": allowed["id"], "incident": blocked["incident_id"], "spare": spare["asset_id"], "canary": canary["id"]}
     yield {"app": app, "clients": clients, "ids": ids, "signed_in": signed_in, "settings": system[0]}
     for client in clients.values():
         client.__exit__(None, None, None)
@@ -128,7 +133,7 @@ def world(system, credentials):
 
 def call(client, method, path, ids, fresh_transfer=None):
     """One request per operation with a body that is valid but ends in a conflict where it would change state."""
-    route = path.format(asset_id=ids["asset_id"], version_id=ids["version_id"], index=ids["index"], scan_id=ids["scan_id"], size=1,
+    route = path.format(asset_id=ids["asset_id"], version_id=ids["version_id"], index=ids["index"], scan_id=ids["scan_id"], size=1, canary_id=ids["canary"],
                         identifier=ids["incident"] if "incidents" in path else (fresh_transfer or ids["transfer"]))
     if path == "/api/v1/assets/{asset_id}/retire":
         route = f"/api/v1/assets/{ids['spare']}/retire"
@@ -140,6 +145,7 @@ def call(client, method, path, ids, fresh_transfer=None):
         ("post", "/api/v1/integrity/verify"): {"json": {"asset_id": ids["asset_id"], "version_id": ids["version_id"], "proof": {}}},
         ("post", "/api/v1/policies"): {"json": {"threshold": 1024, "block_enabled": True, "expected_version": str(uuid4())}},
         ("post", "/api/v1/scans"): {"content": BENIGN, "headers": OCTET},
+        ("post", "/api/v1/canaries"): {"json": {"label": "matrix-" + uuid4().hex[:8]}},
         ("post", "/api/v1/transfers"): {"content": BENIGN, "headers": {**OCTET, **key}},
         ("post", "/api/v1/transfers/fixtures"): {"json": {"fixture": "benign"}, "headers": key},
         ("patch", "/api/v1/incidents/{identifier}"): {"json": {"expected_revision": 999, "status": "INVESTIGATING", "note": ""}},
@@ -182,7 +188,7 @@ def test_anonymous_callers_are_refused_everywhere_but_sign_in(system, method, pa
     with TestClient(create_app(system[0]), base_url="http://127.0.0.1:5173", raise_server_exceptions=False) as client:
         client.headers["origin"] = system[0].origin
         ids = {"asset_id": str(uuid4()), "version_id": str(uuid4()), "index": 0, "scan_id": str(uuid4()),
-               "transfer": str(uuid4()), "incident": str(uuid4()), "spare": str(uuid4())}
+               "transfer": str(uuid4()), "incident": str(uuid4()), "spare": str(uuid4()), "canary": str(uuid4())}
         response = call(client, method, path, ids)
     assert response.status_code == 401 and response.json()["error"]["code"] == "AUTHENTICATION_REQUIRED", (method, path)
 

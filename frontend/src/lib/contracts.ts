@@ -41,6 +41,32 @@ export type BlockEvidence = {
   "source_indices": Array<number>;
 };
 
+export type CanaryCreated = {
+  "created_at": string;
+  "decoy": string;
+  "id": string;
+  "label": string;
+  "revoked_at": (string | null);
+  "synthetic": boolean;
+  "token": string;
+};
+
+export type CanaryInput = {
+  "label": string;
+};
+
+export type CanaryPage = {
+  "items": Array<CanaryView>;
+};
+
+export type CanaryView = {
+  "created_at": string;
+  "id": string;
+  "label": string;
+  "revoked_at": (string | null);
+  "synthetic": boolean;
+};
+
 export type ChunkView = {
   "index": number;
   "length": number;
@@ -191,7 +217,7 @@ export type PolicyInput = {
   "block_enabled"?: boolean;
   "cdc_threshold"?: (number | null);
   "expected_version": string;
-  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | null);
+  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | null);
   "threshold"?: number;
 };
 

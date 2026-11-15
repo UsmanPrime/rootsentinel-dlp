@@ -38,6 +38,7 @@ from . import profiles
 from .settings import Settings
 from .transfers import Gateway
 from .gateway_api import install_routes
+from .canary_api import install_canary_routes
 from .presentation import install_presentation
 from .static_site import install_static
 
@@ -564,6 +565,7 @@ def create_app(settings: Settings | None = None):
             return get_scan(s, actor, str(scan_id))
 
     install_routes(app, principal, intake)
+    install_canary_routes(app, principal)
     install_presentation(app, principal)
     if settings.frontend_dir is not None:
         install_static(app, settings.frontend_dir, lambda: error_response("NOT_FOUND", 404))   # last: it is a catch-all
