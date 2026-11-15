@@ -1,11 +1,34 @@
 """Registry units of work. Immutable versions, explicit concurrency preconditions."""
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import OperationalError
 
 from . import profiles
 from .crypto import Chunk, Fingerprint, Manifest, fingerprint_bytes
 from .errors import DomainError, Indeterminate
 from .models import Asset, AssetChunk, AssetVersion, RegistryRevision, RegistryState
 from .schemas import AssetView, VersionView
+
+
+# How long a scan or transfer waits for the registry lock before it is refused (SCAN_CAPACITY, 503, Retry-After). SQLite
+# waits this long through its busy timeout (db.py); PostgreSQL has no wait limit unless one is set, so bound_lock_wait sets it.
+LOCK_WAIT_MS = 15000
+LOCK_NOT_AVAILABLE = "55P03"
+
+
+def bound_lock_wait(s) -> None:
+    """Limit the lock wait of this transaction (SET LOCAL lock_timeout). Call it before the first statement that can
+    wait for a lock. A no-op on SQLite, whose connections carry the same limit as busy_timeout."""
+    if s.get_bind().dialect.name == "postgresql" and not s.info.get("lock_wait_bound"):
+        s.info["lock_wait_bound"] = True
+        s.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {"wait": f"{LOCK_WAIT_MS}ms"})
+
+
+def is_lock_timeout(error: BaseException) -> bool:
+    """The database gave up waiting for a lock: PostgreSQL lock_not_available, or SQLite's busy timeout."""
+    if not isinstance(error, OperationalError):
+        return False
+    original = error.orig
+    return getattr(original, "sqlstate", None) == LOCK_NOT_AVAILABLE or "database is locked" in str(original).lower()
 
 
 def lock_state(s) -> RegistryState:

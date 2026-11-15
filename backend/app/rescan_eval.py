@@ -102,13 +102,31 @@ def _fixed_profile(matches: list[MatchView], chunks: int) -> ProfileEvidence:
                      coverage=m.coverage, intervals=merged(m.intervals)) for m in matches])
 
 
-def rescan_upload(s, data: bytes, revision: int, *, budget: int | None = None, gate: bool = True) -> RescanResult:
-    """Decode ``data``, match every decoded layer in a constant number of queries and combine per depth. ``gate`` is the
-    key length gate (see rescan_match); with it off every key is built and sent, which gives the same result."""
+class Decoded(NamedTuple):
+    """The decode step's result: the segments, or the fact that the decoded bytes exceeded the budget. Single use:
+    ``rescan_upload`` empties the list once the keys are built, so the decoded bytes are not held during the lookups."""
+    segments: list
+    limit_exceeded: bool = False
+
+
+def decode_upload(data: bytes, *, budget: int | None = None) -> Decoded:
+    """The pure first step of ``rescan_upload``. It takes bytes only: it reads no registry row, session or setting, so a
+    caller runs it before taking the registry lock (``rescan.decode_layers`` is pure; tests/test_rescan_escapes.py)."""
     try:
-        segments = rescan.decode_layers(data, budget=budget)
+        return Decoded(rescan.decode_layers(data, budget=budget))
     except rescan.RescanLimitExceeded:
+        return Decoded([], True)
+
+
+def rescan_upload(s, data: bytes, revision: int, *, budget: int | None = None, gate: bool = True,
+                  decoded: Decoded | None = None) -> RescanResult:
+    """Decode ``data`` (unless the caller already did, with ``decode_upload``), match every decoded layer in a constant
+    number of queries and combine per depth. ``gate`` is the key length gate (see rescan_match); with it off every key is
+    built and sent, which gives the same result. From the first query on, the caller holds the registry lock."""
+    decoded = decode_upload(data, budget=budget) if decoded is None else decoded
+    if decoded.limit_exceeded:
         return LIMIT
+    segments = decoded.segments
     if not segments:
         return EMPTY
     lengths = registered_lengths(s) if gate else None
@@ -130,7 +148,8 @@ def rescan_upload(s, data: bytes, revision: int, *, budget: int | None = None, g
             digest = "-"                 # a segment that cannot match itself but holds segments that may
         instances.append(Instance(segment.index, segment.parent, segment.run, segment.span, segment.variant, segment.shift,
                                   segment.depth, len(segment.data), digest))
-    del segments, by_content
+    segments.clear()          # a Decoded is single use: release the decoded bytes before the lookups
+    del by_content
     if not keys_of:
         return EMPTY
     rows = fetch_rows(s, list(keys_of.values()))
