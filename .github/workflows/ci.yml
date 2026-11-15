@@ -32,6 +32,48 @@ jobs:
       - run: python -B scripts/base64_fixtures.py
       - run: python -B scripts/frontend_contracts.py --check
       - run: git diff --exit-code
+      # Security scanners (docs/ci-security-scanning.md). They run once, on the 3.12 leg, in their own virtual
+      # environment so the tested environment and the audited requirement files are not touched.
+      - name: Security gate tests and suppression registers
+        if: matrix.python-version == '3.12'
+        run: |
+          python -B -m unittest discover -s .github/scanners/tests
+          python -B .github/scanners/scan_gate.py check-registers
+      - name: Security tools environment (hash-locked)
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m venv "$RUNNER_TEMP/scan-venv"
+          "$RUNNER_TEMP/scan-venv/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes --no-deps -r .github/scanners/security-tools.lock
+      - name: Security bandit (medium severity at medium confidence or above)
+        if: matrix.python-version == '3.12'
+        run: >-
+          "$RUNNER_TEMP/scan-venv/bin/bandit" -r backend/app backend/migrations agent/rootsentinel_agent scripts .github/scanners
+          -x .github/scanners/tests -c .github/scanners/bandit.yaml -ll -ii
+      - name: Security pip-audit (every locked Python requirement file)
+        if: matrix.python-version == '3.12'
+        run: >-
+          python -B .github/scanners/scan_gate.py audit --tool pip-audit --report "$RUNNER_TEMP/pip-audit.json"
+          --ignore .github/scanners/pip-audit-ignore.txt --
+          "$RUNNER_TEMP/scan-venv/bin/pip-audit" -r backend/requirements.lock -r backend/requirements-dev.lock
+          -r backend/requirements-browser.lock --disable-pip --no-deps -f json -o "$RUNNER_TEMP/pip-audit.json"
+      - name: Security actionlint (workflow syntax and expressions)
+        if: matrix.python-version == '3.12'
+        run: |
+          set -euo pipefail
+          image="rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
+          python -B .github/scanners/scan_gate.py retry --tool docker-pull -- docker pull --quiet "$image"
+          docker run --rm -v "$PWD:/repo:ro" -w /repo "$image" -color
+      - name: Security zizmor (workflow security audit, offline, regular persona)
+        if: matrix.python-version == '3.12'
+        run: >-
+          "$RUNNER_TEMP/scan-venv/bin/zizmor" --offline --no-progress --persona regular
+          --config .github/scanners/zizmor.yml .github/workflows
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && matrix.python-version == '3.12'
+        with:
+          name: scan-reports-backend
+          path: ${{ runner.temp }}/pip-audit.json
+          retention-days: 7
   browser:
     runs-on: ubuntu-latest
     env:
@@ -68,7 +110,7 @@ jobs:
           (cd backend && python -B -m tests.browser_server) > "$RUNNER_TEMP/rootsentinel-api.log" 2>&1 &
           backend_pid=$!
           trap 'kill "$backend_pid" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:5173/health > /dev/null && curl -fsS http://127.0.0.1:5173/login > /dev/null; then break; fi
             sleep 1
           done
@@ -80,7 +122,7 @@ jobs:
           export ROOTSENTINEL_BROWSER_VISITOR=1 ROOTSENTINEL_ORIGIN=http://127.0.0.1:5174 ROOTSENTINEL_API_PORT=5174
           (cd backend && python -B -m tests.browser_server) > "$RUNNER_TEMP/rootsentinel-api-visitor.log" 2>&1 &
           backend_pid=$!
-          for attempt in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:5174/health > /dev/null && curl -fsS http://127.0.0.1:5174/login > /dev/null; then break; fi
             sleep 1
           done
@@ -97,7 +139,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac # 17.12
         env:
           POSTGRES_DB: rootsentinel_test
           POSTGRES_HOST_AUTH_METHOD: trust
@@ -125,12 +167,31 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
+      # Secret scans run before Node is installed, so node_modules never exists when the working tree is scanned.
+      # Findings are redacted and appear only in this log; no gitleaks report is uploaded (the repository is public).
+      - name: Security gitleaks over the full Git history (redacted)
+        run: |
+          set -euo pipefail
+          image="ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
+          python3 -B .github/scanners/scan_gate.py retry --tool docker-pull -- docker pull --quiet "$image"
+          docker run --rm -v "$PWD:/src:ro" -w /src -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src "$image" git . --redact -c .gitleaks.toml --no-banner
+      - name: Security gitleaks over the working tree (redacted)
+        run: |
+          set -euo pipefail
+          image="ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
+          docker run --rm -v "$PWD:/src:ro" -w /src "$image" dir . --redact -c .gitleaks.toml --no-banner
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22.14.0'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: frontend
+      - name: Security npm audit (high and critical advisories, all dependencies)
+        run: >-
+          python3 -B ../.github/scanners/scan_gate.py audit --tool npm-audit --report "$RUNNER_TEMP/npm-audit.json"
+          --ignore ../.github/scanners/npm-audit-ignore.txt -- npm audit --audit-level=high --json
         working-directory: frontend
       - run: npm run typecheck
         working-directory: frontend
@@ -141,6 +202,12 @@ jobs:
       - run: npm run build
         working-directory: frontend
       - run: git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: scan-reports-frontend
+          path: ${{ runner.temp }}/npm-audit.json
+          retention-days: 7
   agent:
     # Phase 05: the staging gateway agent (a pure client) against a real, disposable gateway.
     runs-on: ubuntu-latest
@@ -206,6 +273,7 @@ jobs:
       # Uncompressed image size budget in MiB: ceil(measured x 1.2). Measured 224987716 bytes (214.6 MiB, du -sxb /)
       # in run 42601238590 on fc5aae8; ceil(214.57 x 1.2) = 258.
       IMAGE_SIZE_BUDGET_MIB: '258'
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -251,6 +319,38 @@ jobs:
             echo "::error::hosted image is ${mib} MiB, above the ${IMAGE_SIZE_BUDGET_MIB} MiB budget"
             exit 1
           fi
+      - name: Security Trivy database (retried, from the registry mirrors)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/trivy-cache" "$RUNNER_TEMP/trivy-reports"
+          python3 -B .github/scanners/scan_gate.py retry --tool docker-pull -- docker pull --quiet "$TRIVY_IMAGE"
+          python3 -B .github/scanners/scan_gate.py retry --tool trivy-db -- docker run --rm -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" "$TRIVY_IMAGE" image --download-db-only --no-progress
+      - name: Security Trivy image scan (HIGH and CRITICAL with a fix, and secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker save -o "$RUNNER_TEMP/trivy-reports/image.tar" rootsentinel-hosted:ci
+          trivy() { docker run --rm -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" -v "$RUNNER_TEMP/trivy-reports:/reports" -v "$PWD:/src:ro" "$TRIVY_IMAGE" "$@"; }
+          set +e
+          trivy image --input /reports/image.tar --skip-db-update --skip-java-db-update --no-progress --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /src/.trivyignore --exit-code 1 --format json --output /reports/trivy-image-vulnerabilities.json
+          vuln_code=$?
+          # Secrets are scanned at every severity, not only HIGH and CRITICAL.
+          trivy image --input /reports/image.tar --skip-db-update --skip-java-db-update --no-progress --scanners secret --ignorefile /src/.trivyignore --exit-code 1 --format json --output /reports/trivy-image-secrets.json
+          secret_code=$?
+          set -e
+          python3 -B .github/scanners/scan_gate.py trivy-report --report "$RUNNER_TEMP/trivy-reports/trivy-image-vulnerabilities.json" --exit-code "$vuln_code"
+          python3 -B .github/scanners/scan_gate.py trivy-report --report "$RUNNER_TEMP/trivy-reports/trivy-image-secrets.json" --exit-code "$secret_code"
+          rm -f "$RUNNER_TEMP/trivy-reports/image.tar"
+      - name: Security Trivy Dockerfile configuration scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          docker run --rm -v "$RUNNER_TEMP/trivy-reports:/reports" -v "$PWD:/src:ro" "$TRIVY_IMAGE" config /src/Dockerfile --skip-check-update --ignorefile /src/.trivyignore --severity HIGH,CRITICAL --exit-code 1 --format json --output /reports/trivy-dockerfile.json
+          config_code=$?
+          set -e
+          python3 -B .github/scanners/scan_gate.py trivy-report --report "$RUNNER_TEMP/trivy-reports/trivy-dockerfile.json" --exit-code "$config_code"
       - name: The image refuses to start without an https origin
         shell: bash
         run: |
@@ -353,3 +453,9 @@ jobs:
       - name: Remove the container
         if: always()
         run: docker rm -f rootsentinel || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: scan-reports-container
+          path: ${{ runner.temp }}/trivy-reports/*.json
+          retention-days: 7
