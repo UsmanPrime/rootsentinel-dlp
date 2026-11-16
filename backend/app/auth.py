@@ -5,17 +5,20 @@ from datetime import timedelta
 from hashlib import sha256
 from hmac import compare_digest
 import secrets
+import logging
 from threading import BoundedSemaphore, Lock
 import time
 
 from argon2 import PasswordHasher
-from argon2.exceptions import VerificationError, InvalidHashError
+from argon2.exceptions import VerifyMismatchError
 from sqlalchemy import select, update
 
 from .db import now
 from .errors import DomainError
 from .models import SessionRecord, User
 from .schemas import AuthView, UserView
+
+AUTH_LOG = logging.getLogger("rootsentinel.auth")
 
 HASHER = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
 
@@ -91,6 +94,12 @@ class AuthService:
             raise DomainError("LOGIN_CAPACITY", 503)
         try:
             result, replaced = self._login(username, password, previous)
+        except DomainError:
+            raise
+        except Exception as exc:
+            # Exception messages and tracebacks can contain credentials, SQL or private paths.
+            AUTH_LOG.error("Sign-in unavailable (%s)", type(exc).__name__)
+            raise DomainError("AUTHENTICATION_UNAVAILABLE", 503) from None
         finally:
             self.hash_slots.release()
         if replaced and self.feed is not None:
@@ -104,7 +113,7 @@ class AuthService:
             user = s.scalar(select(User).where(User.username == username))
             try:
                 valid = HASHER.verify(user.password_hash if user else self.dummy_hash, password)
-            except (VerificationError, InvalidHashError):
+            except VerifyMismatchError:
                 valid = False
             if not valid or user is None or not user.enabled or user.role == "VISITOR":
                 raise DomainError("INVALID_CREDENTIALS", 401)
