@@ -4,7 +4,7 @@
 """
 from dataclasses import replace
 import logging
-import time
+import threading
 
 from fastapi.testclient import TestClient
 import pytest
@@ -103,22 +103,33 @@ def test_nothing_is_logged_where_proc_is_unavailable(tmp_path, caplog):
     assert not [r for r in caplog.records if r.name == "rootsentinel.memory"]
 
 
-def test_startup_and_every_tenth_maintenance_run_log_peak_memory(system, monkeypatch, caplog):
+def test_startup_and_every_tenth_maintenance_run_log_peak_memory(system, monkeypatch):
     monkeypatch.setattr(api_module, "peak_memory_kib", lambda status_path="/proc/self/status": 4096)
     monkeypatch.setattr(api_module, "MAINTENANCE_SECONDS", 0.001)
-    with caplog.at_level(logging.INFO, logger="rootsentinel.memory"):
+    # The memory logger is shared by every application in the process, so a maintenance loop that another test left running
+    # would also log here. This application's lines are the ones logged on the event loop thread that logged its startup line;
+    # that thread also runs this application's maintenance loop. The test waits for this application's own 20 minute line.
+    lines, loop_thread, reached = [], [], threading.Event()
+
+    class OwnLines(logging.Handler):
+        def emit(self, record):
+            message = record.getMessage()
+            if not loop_thread and "at startup" in message:
+                loop_thread.append(record.thread)
+            if loop_thread and record.thread == loop_thread[0]:
+                lines.append(message)
+                if "after 20 minutes" in message:
+                    reached.set()
+
+    handler = OwnLines()
+    api_module.MEMORY_LOG.addHandler(handler)
+    try:
         with TestClient(create_app(system[0]), base_url="http://127.0.0.1:5173"):
-            deadline = time.monotonic() + 20
-            while time.monotonic() < deadline:
-                messages = [r.getMessage() for r in caplog.records if r.name == "rootsentinel.memory"]
-                if any("after 20 minutes" in m for m in messages):
-                    break
-                time.sleep(0.05)
-    messages = [r.getMessage() for r in caplog.records if r.name == "rootsentinel.memory"]
-    # A maintenance loop that an earlier test left running on the same logger can log before this application starts; this
-    # test judges the lines from this application's own startup line on.
-    messages = messages[next(i for i, m in enumerate(messages) if "at startup" in m):]
-    assert messages[0] == "peak resident memory (VmHWM) at startup: 4096 KiB (4.0 MiB)"
-    assert "peak resident memory (VmHWM) after 10 minutes: 4096 KiB (4.0 MiB)" in messages
-    assert "peak resident memory (VmHWM) after 20 minutes: 4096 KiB (4.0 MiB)" in messages
-    assert not any("after 5 minutes" in m or "after 15 minutes" in m for m in messages)
+            arrived = reached.wait(timeout=20)            # a ceiling for a failure message, not a pause the test depends on
+    finally:
+        api_module.MEMORY_LOG.removeHandler(handler)
+    assert arrived, f"this application logged no 20 minute line within 20 seconds; its lines: {lines}"
+    assert lines[0] == "peak resident memory (VmHWM) at startup: 4096 KiB (4.0 MiB)"
+    assert "peak resident memory (VmHWM) after 10 minutes: 4096 KiB (4.0 MiB)" in lines
+    assert "peak resident memory (VmHWM) after 20 minutes: 4096 KiB (4.0 MiB)" in lines
+    assert not any("after 5 minutes" in m or "after 15 minutes" in m for m in lines)
