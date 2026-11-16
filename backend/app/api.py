@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 import ipaddress
 import logging
+import threading
 from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -101,6 +102,22 @@ if not MEMORY_LOG.handlers:
     _memory_handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
     MEMORY_LOG.addHandler(_memory_handler)
 MEMORY_LOG.setLevel(logging.INFO)
+
+
+# Application lifespans that have started and not finished in this process. Each one owns a maintenance loop, so a
+# value above zero after every application has stopped means a loop is still running. The test suite's leak check reads it.
+_LIFESPANS = [0]
+_LIFESPANS_LOCK = threading.Lock()
+
+
+def running_lifespans():
+    with _LIFESPANS_LOCK:
+        return _LIFESPANS[0]
+
+
+def _count_lifespan(step):
+    with _LIFESPANS_LOCK:
+        _LIFESPANS[0] += step
 
 
 def peak_memory_kib(status_path="/proc/self/status"):
@@ -270,6 +287,15 @@ def create_app(settings: Settings | None = None):
 
     @asynccontextmanager
     async def lifespan(app):
+        _count_lifespan(1)
+        try:
+            async with serving(app):
+                yield
+        finally:
+            _count_lifespan(-1)
+
+    @asynccontextmanager
+    async def serving(app):
         # Refuse to serve with an uninitialized/missing registry or policy.
         with db.transaction() as s:
             state = s.get(RegistryState, 1)
