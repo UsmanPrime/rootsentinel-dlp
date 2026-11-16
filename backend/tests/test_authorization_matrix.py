@@ -104,10 +104,12 @@ def world(system, credentials):
     """One app, one signed-in client per role, and real records owned by the EMPLOYEE."""
     app = create_app(system[0])
     clients = {}
+    entered = []                                  # every client that started the application, the disposable ones too
 
     def signed_in(role):
         client = TestClient(app, base_url="http://127.0.0.1:5173", raise_server_exceptions=False)
         client.__enter__()
+        entered.append(client)
         client.headers["origin"] = system[0].origin
         result = client.post("/api/v1/auth/login", json={"username": ACCOUNT[role], "password": credentials[0]})
         assert result.status_code == 200, result.text
@@ -127,7 +129,7 @@ def world(system, credentials):
     ids = {"asset_id": asset["asset_id"], "version_id": asset["id"], "index": 0, "scan_id": scan["id"],
            "transfer": allowed["id"], "incident": blocked["incident_id"], "spare": spare["asset_id"], "canary": canary["id"]}
     yield {"app": app, "clients": clients, "ids": ids, "signed_in": signed_in, "settings": system[0]}
-    for client in clients.values():
+    for client in entered:                        # each one runs its own maintenance loop until it is exited
         client.__exit__(None, None, None)
 
 
