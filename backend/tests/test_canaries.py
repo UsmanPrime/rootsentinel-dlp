@@ -1,4 +1,5 @@
 """Canary tokens: token format and hashing, migration 0008, the API, rule set rs-policy-v3 and its visitor scope."""
+import base64
 from hashlib import sha256
 import json
 import logging
@@ -256,15 +257,31 @@ def test_several_tokens_and_repeats_are_all_reported_by_id(v3):
     assert data.index(other.encode()) not in {i[0] for m in by_id.values() for i in m["intervals"]}
 
 
-def test_a_token_that_straddles_a_content_defined_chunk_boundary_is_found(v3):
+# Fixed (token label, filler seed) pairs. Whether a token crosses a chunk boundary depends on its bytes, and about 2 random tokens in
+# 100 have no crossing placement on any one filler, so a random token would fail this test at random. Each token is derived from its
+# label and each pair was chosen once (the first of four candidate seeds with at least 5 crossing placements), so the precondition
+# below holds every time and the test judges the detection and nothing else.
+STRADDLE_PAIRS = [("straddle-token-1", "straddle-b"), ("straddle-token-2", "straddle"), ("straddle-token-3", "straddle"),
+                  ("straddle-token-4", "straddle-b"), ("straddle-token-5", "straddle"), ("straddle-token-6", "straddle")]
+
+
+def derived_token(label):
+    """RSC1- plus the base32 of the first 128 bits of SHA-256(label): a well formed token that is the same on every run."""
+    return "RSC1-" + base64.b32encode(sha256(label.encode("ascii")).digest()[:16]).decode("ascii").rstrip("=")
+
+
+@pytest.mark.parametrize("label,seed", STRADDLE_PAIRS, ids=[label for label, _ in STRADDLE_PAIRS])
+def test_a_token_that_straddles_a_content_defined_chunk_boundary_is_found(v3, monkeypatch, label, seed):
+    monkeypatch.setattr(canaries, "new_token", lambda: derived_token(label))
     token = create(v3)["token"].encode()
-    base = filler(30_000, "straddle")
+    assert token.decode() == derived_token(label)
+    base = filler(30_000, seed)
     for position in range(200, 6000, 7):
         data = base[:position] + token + base[position + len(token):]
         if any(position < c.offset < position + len(token) for c in cdc_chunks(data)):
             break
     else:
-        pytest.fail("no placement straddles a chunk boundary")
+        pytest.fail(f"precondition: no placement of token {label!r} on filler {seed!r} crosses a chunk boundary; pick another pair")
     assert any(position < c.offset < position + len(token) for c in cdc_chunks(data))
     result = api_scan(v3, data)
     assert result["decision"]["reason"] == "CANARY_TOKEN_MATCHED"

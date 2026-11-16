@@ -82,6 +82,13 @@ privilege cannot prove native symlink coverage locally.
 
 API-only callers must supply Origin and the CSRF token as well as a session cookie.
 
+Test reliability. A test that starts the application must also exit it: `TestClient` as a context manager stops the
+maintenance loop, and a client entered by hand (`client.__enter__()`) must be exited, or its loop keeps running for the
+rest of the process and logs on shared loggers. A precondition that depends on random input is pinned instead: the
+chunk-straddle test uses six fixed token and filler pairs, because a random token has no placement that crosses a chunk
+boundary in about 2 of 100 cases. Tests that wait for an event wait on that event with a bounded timeout and a failure
+message, not on a sleep, and judge only the lines their own application logged.
+
 ## 4. Frontend tests
 
 From `frontend`: `npm test`, `npm run typecheck`, `npm run format:check` and `npm run build`.
