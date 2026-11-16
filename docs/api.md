@@ -213,6 +213,61 @@ A scan under rule set `rs-policy-v3` can return the decision reason `CANARY_TOKE
 both hold the canary id, `matched_chunks` is the number of occurrences, and `intervals` are the byte offsets of up to
 the first 100 occurrences. The token and its hash never appear. `POST /policies` accepts `rule_set: "rs-policy-v3"`.
 
+## Live feed
+
+`GET /api/v1/feed`, upgraded to a WebSocket on the application's own origin (`wss://` when hosted). Administrators and
+analysts only. It sends a short summary of each audit event after its transaction commits. It is a notification, not the
+record: `GET /api/v1/audit/events` stays the source, and nothing sent here is accepted anywhere as a credential. The route is
+not in `docs/openapi.json` (OpenAPI describes no WebSocket routes); the authorization matrix lists it separately.
+
+**Handshake.** The browser's session cookie (path `/api/v1`) and an `Origin` header exactly equal to `ROOTSENTINEL_ORIGIN`.
+Nothing goes in the URL. A refused handshake gets no data; browsers report it as close code 1006, so the interface then asks
+`GET /auth/session` once.
+
+**Server messages** (JSON text):
+
+| `type` | Fields | When |
+|---|---|---|
+| `hello` | `v`, `head` (newest stored sequence), `heartbeat` (25), `lifetime` (900) | First message after accept |
+| `event` | `v`, `seq`, `kind`, `ts`, `actor_kind` (`ACCOUNT`, `VISITOR`, `SYSTEM`), `resource_id`, and only for some kinds `state`, `reason`, `policy_id` | After the commit of each audit event |
+| `heartbeat` | `v`, `head` (highest sequence published) | After 25 s without another message |
+
+The client sends only `{"type":"ping"}` (at most 256 bytes, at most 5 per 10 s). Anything else closes the connection.
+
+**Ordering.** `seq` is the audit sequence. A client that sees `seq` above its last plus one, or a `head` above it, reads
+`GET /api/v1/audit/events?after=<last>` (the interface waits 1.5 s for a late message first, runs one read at a time and at
+most one every 5 s).
+
+**Close codes.**
+
+| Code | Meaning | Client action |
+|---|---|---|
+| 4401 | No valid session, signed out, replaced or expired | Stop |
+| 4403 | Origin, Host, mode or role refused | Stop |
+| 4408 | Lifetime (15 min) or idle (75 s) limit | Reconnect |
+| 4409 | This client fell 64 messages behind | Read the events again, then reconnect |
+| 4429 | Too many attempts or inbound messages | Back off longer |
+| 1013 | Connection caps full (32 in all, 4 per account, 8 per address) | Back off |
+| 1001 | Application stopping (1012 from the server itself on SIGTERM) | Reconnect |
+| 1008, 1009 | A message that is not a ping, or too large | Back off |
+
+**`resource_id` by event kind.** No resource id is a session id, a token or derived from one.
+
+| Kind | `resource_id` | Extra fields |
+|---|---|---|
+| `ASSET_REGISTERED`, `ASSET_RETIRED`, `ASSET_PROFILE_ADDED` | Asset id | None |
+| `POLICY_CHANGED` | Policy version id | `policy_id` (the same id) |
+| `TRANSFER_SUBMITTED`, `SCAN_COMPLETED`, `RELEASE_ATTEMPT`, `RELEASE_STARTED`, `STREAM_FINISHED` | Transfer id | None |
+| `DECISION_ALLOWED` | Transfer id | `state` |
+| `DECISION_BLOCKED` | Transfer id | `state`, `reason` when a canary fired |
+| `TRANSFER_ERROR` | Transfer id | `state`, `reason` |
+| `TRANSFER_EXPIRED`, `TRANSFER_STALE`, `DELIVERY_UNKNOWN` | Transfer id | `reason` |
+| `RELEASE_DENIED` | Transfer id | `state`, `reason` |
+| `INCIDENT_CREATED`, `INCIDENT_UPDATED`, `EVIDENCE_EXPORTED` | Transfer id of the incident | None |
+| `AUDIT_VERIFIED`, `CHECKPOINT_CREATED` | None | None |
+| `VISITOR_ENTERED`, `VISITOR_ENDED`, `VISITOR_EXPIRED` | Visitor account id (a random UUID, not the session) | None |
+| `CANARY_CREATED`, `CANARY_REVOKED` | Canary id (a random UUID, never the token) | None |
+
 ## Evidence found inside base64 (rule set rs-policy-v4)
 
 `POST /policies` also accepts `rule_set: "rs-policy-v4"`, with `cdc_threshold` as for v2 and v3. A scan under it decodes

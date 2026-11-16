@@ -14,7 +14,7 @@ required checks on `main`. Security scanners run as steps inside these jobs and 
 | Job | Runs |
 |---|---|
 | `backend (3.12)`, `backend (3.13)` | `pytest` in `backend` (SQLite), `scripts/fixtures.py`, `scripts/cdc_vectors.py`, `scripts/frontend_contracts.py --check`, `git diff --exit-code`; on the 3.12 leg also the gate script tests, bandit, pip-audit, actionlint and zizmor |
-| `browser` | Builds the interface, serves it from the API (`tests.browser_server`), runs `scripts/browser_phase04.py` and `scripts/browser_phase04_negative.py`; uploads only the two sanitized JSON reports |
+| `browser` | Builds the interface, serves it from the API (`tests.browser_server`), runs `scripts/browser_phase04.py` and `scripts/browser_phase04_negative.py`, then on a second harness with visitor mode on `scripts/browser_visitor.py` and `scripts/browser_live_feed.py`; uploads only the sanitized JSON reports |
 | `postgres` | The same backend `pytest` suite against a disposable PostgreSQL 17 service (image pinned by digest), `git diff --exit-code` |
 | `frontend` | `npm ci`, `npm run typecheck`, `npm run format:check` (Prettier), `npm test` (Vitest), `npm run build`, `git diff --exit-code`; also gitleaks over the full history and the working tree (before Node is installed) and `npm audit` |
 | `agent (3.12)`, `agent (3.13)` | `scripts/source_corpus.py`, agent `pytest`, `scripts/demo_agent.py`, `scripts/audit_publication.py`, `git diff --exit-code` |
@@ -73,6 +73,10 @@ behavior only; the `postgres` CI job covers PostgreSQL.
 | `test_witness.py` | `scripts/witness.py` over real HTTP against a local server: first head, unchanged, growth with a consistency proof, rollback and rewrite detected with the saved head kept, unpinned key, sign-in and network failures; offline bundle verification and every change to a bundle rejected |
 | `test_operator_tools.py` | `app.cli` account commands and `app.audit_keys` provisioning: hidden prompts, no secret output, no overwrite, rotation |
 | `test_smoke_probe.py` | The login-throttle probe in `scripts/smoke_public.py` with mocked responses |
+| `test_feed_hub.py` | Live feed without a network: an allowlist for every audit kind, the exact key set and a forbidden field and value scan for all 26 kinds, publish once after the outermost commit, nothing after a rollback or a rolled-back savepoint, nothing at a savepoint release, faults in staging, hand-off, publishing and delivery that change no decision and no audit row, publishing after the loop closed, a cancelled connection that still unregisters and frees the caps |
+| `test_feed_endpoint.py` | Live feed over the real application: every handshake refusal (no cookie, wrong or missing Origin, foreign Host, public mode, expired, revoked, disabled, employee, visitor) before accept with no data and no audit event; one message per event in sequence for transfers, blocks, canary hits, releases, canary create and revoke and policy changes; visitor labels; the gap from an event written by another process and its REST fill; sign-out, a replacing sign-in, expiry, lifetime and role change; shutdown with 1001; the caps, a slow consumer, oversized, unexpected and flooding inbound messages, idle and heartbeat timers, the attempt limiter; 8 idle connected clients over a simulated idle hour with no database call and a drained hub afterwards |
+| `test_feed_config.py` | The uvicorn WebSocket options in `docker/entrypoint.sh`, read through uvicorn's own parser, and in every test server equal `app.feed.UVICORN_WS`; the CSP `connect-src` names the exact WebSocket origin (`ws://` locally, `wss://` hosted); scope types other than HTTP, WebSocket and lifespan are not served |
+| `test_leak_check.py` | The leak check itself: it reports an open test client, a running lifespan and a live non-daemon thread, ignores other daemon threads, and does not count a lifespan that failed at startup |
 
 Controlled thread barriers prove that policy and registry changes wait for release acquisition. ASGI
 send-failure and disconnect probes verify `DELIVERY_UNKNOWN`; they do not infer recipient receipt. An
@@ -84,7 +88,16 @@ API-only callers must supply Origin and the CSRF token as well as a session cook
 
 Test reliability. A test that starts the application must also exit it: `TestClient` as a context manager stops the
 maintenance loop, and a client entered by hand (`client.__enter__()`) must be exited, or its loop keeps running for the
-rest of the process and logs on shared loggers. A precondition that depends on random input is pinned instead: the
+rest of the process and logs on shared loggers. A WebSocket test session that is entered and never exited blocks its test
+client's exit for good; `tests/feedsupport.py` opens sockets through an exit stack and reads with a timeout, so such a test
+fails instead of hanging.
+
+Leak check. `tests/conftest.py` holds an autouse, module scoped fixture (`tests/leakcheck.py`) that fails a test module
+which leaves work running after a grace period of up to 2 s: an application lifespan (each owns a maintenance loop, counted
+by `app.api.running_lifespans()`), an open live feed connection (`app.feed.live_connections()`), or a thread started during
+the module that is still alive. Test client portals run on daemon threads named `asyncio-portal-*`, so they are watched by
+name; other daemon threads are not. Session hooks repeat the check at the end of the run. A clean module costs one pass over
+the threads; over the whole SQLite suite the check adds about 0.1 s. A precondition that depends on random input is pinned instead: the
 chunk-straddle test uses six fixed token and filler pairs, because a random token has no placement that crosses a chunk
 boundary in about 2 of 100 cases. Tests that wait for an event wait on that event with a bounded timeout and a failure
 message, not on a sleep, and judge only the lines their own application logged.
@@ -100,6 +113,8 @@ From `frontend`: `npm test`, `npm run typecheck`, `npm run format:check` and `np
 | `src/lib/quality.test.tsx` | Hosted badge from `/health` and never from the hostname, label sanitizer, verdict numbers, incident sorting |
 | `src/features/integrity/Integrity.test.tsx` | Tampered copies leave the stored proof unchanged, uneven topology, keyboard leaf selection, empty tree |
 | `src/features/transfers/Gateway.test.ts` | Independent hashing of downloaded bytes before saving |
+| `src/lib/feed.test.ts` | Live feed client: full-jitter backoff under a 30 s cap, the URL from the page origin, allowlisted message fields, in-order delivery once, the gap wait and its REST fill, a gap only the heartbeat shows, one resync at a time and at most one every 5 s, close codes (stop, offline, resync, reconnect), one session probe per failed handshake, the 30 minute input pause and no reconnect from a pause |
+| `src/features/audit/LiveFeed.test.tsx` | Text-only rendering of hostile event fields, every connection state and the resume button, the list bounded to the newest 100, stop on sign-out and unmount, pause on a hidden tab until resumed |
 
 ## 5. Browser acceptance
 
@@ -225,6 +240,8 @@ Run during the quality review only, not in CI: `semgrep` (Python and TypeScript 
 | Agent or network disconnection | No delivery on an unknown decision; idempotent retry | agent `test_pipeline_faults.py`, `test_gateway_integration.py` |
 | Secrets in output | No password, token or key in logs, reports or command output | `test_operator_tools.py`, `test_hosted.py`, `test_gateway.py`, agent `test_pipeline_faults.py` and `test_fsutil_cli.py`, publication audit |
 | Content Security Policy | Enforced on every response; zero violations in the browser run | `test_hosted.py`, `browser_phase04.py`, `browser_phase04_negative.py`, `smoke_public.py` |
+| Live feed hijacking and exposure | Wrong or missing Origin, no session, wrong role and visitors refused before accept; allowlisted fields only; nothing before commit | `test_feed_endpoint.py`, `test_feed_hub.py`, `test_authorization_matrix.py`, `browser_live_feed.py` |
+| Live feed overload or faults | Caps, queue bound, inbound limits; a feed fault changes no decision and no audit row; idle clients make no database call | `test_feed_endpoint.py`, `test_feed_hub.py` |
 | Copy outside the gateway | Not prevented; no gateway event is invented | No test: outside the enforcement boundary |
 
 ## 10. Benchmarks (not executed in full)
@@ -266,3 +283,16 @@ source blocked under `rs-policy-v2`, a benign file released once, the audit chai
 guarantee, the actor column check and migration 0006. `scripts/browser_visitor.py` runs the anonymous journey and the
 expiry page in a real browser against `tests.browser_server` started with `ROOTSENTINEL_BROWSER_VISITOR=1`, and
 requires zero CSP violations.
+
+## 13. Live feed
+
+`scripts/browser_live_feed.py` runs on the same visitor harness after `browser_visitor.py`. An analyst opens the audit
+page and the feed goes live on the page's own origin; an employee in a second browser context submits a transfer, which
+must appear in the analyst's feed within 5 s without a reload; every frame is checked against the allowlist; signing out
+closes the socket and nothing reconnects for 3 s; a visitor has no feed panel and no socket, and a socket the visitor's
+page opens by hand is refused at the handshake with no message. Zero CSP violations. It adds about 15 s to the `browser`
+job. Run it locally like `browser_visitor.py`, with `ROOTSENTINEL_BROWSER_VISITOR=1`, `ROOTSENTINEL_ORIGIN` and
+`ROOTSENTINEL_API_PORT` set to `http://127.0.0.1:5174` and `5174`.
+
+The backend tests are `test_feed_hub.py`, `test_feed_endpoint.py` and `test_feed_config.py` (section 3); the frontend
+tests are `feed.test.ts` and `LiveFeed.test.tsx` (section 4).
