@@ -82,15 +82,19 @@ class AuthService:
         self.dummy_hash = HASHER.hash(secrets.token_urlsafe(32))
         # Set by create_app once the audit service exists. Visitor sessions are refused while it is None.
         self.visitors = None
+        # The live feed hub (app.feed), set by create_app: a session revoked here closes its feed connections.
+        self.feed = None
 
     def login(self, username: str, password: str, peer: str, previous: str | None):
         self.limiter.check(peer, username)
         if not self.hash_slots.acquire(blocking=False):
             raise DomainError("LOGIN_CAPACITY", 503)
         try:
-            result = self._login(username, password, previous)
+            result, replaced = self._login(username, password, previous)
         finally:
             self.hash_slots.release()
+        if replaced and self.feed is not None:
+            self.feed.end_session(replaced)       # after the commit; never raises
         if self.visitors is not None:
             self.visitors.cleanup()  # lazy and bounded; never raises, never delays or fails a sign-in
         return result
@@ -106,13 +110,15 @@ class AuthService:
                 raise DomainError("INVALID_CREDENTIALS", 401)
             if HASHER.check_needs_rehash(user.password_hash):
                 user.password_hash = HASHER.hash(password)
+            replaced = None
             if previous:
-                s.execute(update(SessionRecord).where(SessionRecord.token_digest == digest(previous)).values(revoked_at=now()))
+                replaced = s.scalar(update(SessionRecord).where(SessionRecord.token_digest == digest(previous))
+                                    .values(revoked_at=now()).returning(SessionRecord.id))
             token = secrets.token_urlsafe(32)
             csrf = csrf_for(token)
             s.add(SessionRecord(user_id=user.id, token_digest=digest(token), csrf_digest=digest(csrf),
                                 expires_at=now() + timedelta(seconds=self.settings.session_seconds)))
-            return token, AuthView(user=UserView(id=user.id, username=user.username, role=user.role), csrf_token=csrf)
+            return (token, AuthView(user=UserView(id=user.id, username=user.username, role=user.role), csrf_token=csrf)), replaced
 
     def authenticate(self, token: str | None, csrf: str | None = None, mutation=False) -> Principal:
         if not token or len(token) != 43:
@@ -132,8 +138,29 @@ class AuthService:
                 raise DomainError("CSRF_REJECTED", 403)
             return Principal(user.id, user.username, user.role, session.id)
 
-    def logout(self, principal: Principal):
-        if principal.role == "VISITOR" and self.visitors is not None:
-            return self.visitors.end(principal)
+    def authenticate_socket(self, token: str | None):
+        """The session check for a live feed connection: (principal, expires_at), with no side effect.
+
+        Unlike authenticate it records nothing for visitor sessions; the feed refuses visitors anyway."""
+        if not token or len(token) != 43:
+            raise DomainError("AUTHENTICATION_REQUIRED", 401)
         with self.db.transaction() as s:
-            s.execute(update(SessionRecord).where(SessionRecord.id == principal.session_id).values(revoked_at=now()))
+            row = s.execute(select(SessionRecord, User).join(User).where(SessionRecord.token_digest == digest(token))).first()
+            if row is None:
+                raise DomainError("AUTHENTICATION_REQUIRED", 401)
+            session, user = row
+            if session.revoked_at or session.expires_at <= now() or not user.enabled:
+                raise DomainError("AUTHENTICATION_REQUIRED", 401)
+            return Principal(user.id, user.username, user.role, session.id), session.expires_at
+
+    def logout(self, principal: Principal):
+        try:
+            if principal.role == "VISITOR" and self.visitors is not None:
+                return self.visitors.end(principal)
+            with self.db.transaction() as s:
+                s.execute(update(SessionRecord).where(SessionRecord.id == principal.session_id).values(revoked_at=now()))
+        finally:
+            # Only reached with the revocation committed, or with an error that left the session as it was; closing the
+            # feed early in the second case costs one reconnect, never access.
+            if self.feed is not None:
+                self.feed.end_session(principal.session_id)

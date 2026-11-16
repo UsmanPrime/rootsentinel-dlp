@@ -107,6 +107,8 @@ class VisitorService:
                 s.add(session)
                 s.flush()
                 s.add(VisitorSession(session_id=session.id, user_id=user.id, expires_at=expires))
+                if self.audit.feed is not None:
+                    self.audit.feed.visitors.add(user.id)       # the live feed labels this account's events VISITOR
                 self.audit.append(s, "VISITOR_ENTERED", user.id, user.id)
                 view = AuthView(user=UserView(id=user.id, username=user.username, role="VISITOR"), csrf_token=csrf,
                                 visitor=self._info(expires, 0))

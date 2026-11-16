@@ -200,6 +200,9 @@ class AuditService:
         self.keys, self.checkpoint_root = keys, checkpoint_root
         # The transparency log over this chain. Without a signing key it still tracks the tree but signs nothing.
         self.log = TransparencyLog(signing if signing is not None else SigningKeys.load(None))
+        # The live feed hub (app.feed), set by the application. None in tools and scripts. It only ever stages a copy
+        # of the event's summary; it is told nothing until the transaction commits, and it cannot fail an append.
+        self.feed = None
 
     def head(self, s):
         result = s.execute(update(AuditHead).where(AuditHead.id == 1).values(sequence=AuditHead.sequence))
@@ -233,6 +236,8 @@ class AuditService:
         self.log.extend(s, row)
         if self.log.signing.available and payload.sequence % STH_INTERVAL == 0:
             self.log.sign(s, head.stream_id)
+        if self.feed is not None:
+            self.feed.stage(s, payload)
         return row
 
     # ---- transparency log: signed tree heads over this chain (docs/audit-spec.md) ----

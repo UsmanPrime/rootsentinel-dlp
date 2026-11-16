@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response, Se
 from fastapi.security import APIKeyCookie
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -25,7 +25,10 @@ from .db import Database
 from .errors import DomainError
 from .intake import receive_snapshot
 from .config import VISITOR_ABSOLUTE_SECONDS
-from .models import Asset, AssetVersion, PolicyDecision, PolicyVersion, RegistryState, ScanEvaluation
+from .models import Asset, AssetVersion, PolicyDecision, PolicyVersion, RegistryState, ScanEvaluation, SessionRecord, User
+from .gateway_models import AuditHead, Transfer
+from . import feed
+from .feed_api import install_feed_routes
 from .visitors import LOG as VISITOR_LOG, VisitorService, visitor_user_ids
 from .policy import active_policy, change_policy, policy_view
 from .registry import asset_view, bound_lock_wait, is_lock_timeout, manifest_for, register, retire, version_fingerprint, version_view
@@ -52,6 +55,17 @@ RAW_BODY = {"requestBody": {"required": True, "content": {"application/octet-str
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
        "font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
        "object-src 'none'")
+
+
+def websocket_origin(origin):
+    """The live feed's own origin: wss://host for an https origin, ws://host:port for a loopback http one."""
+    parts = urlsplit(origin)
+    return ("wss://" if parts.scheme == "https" else "ws://") + parts.netloc
+
+
+def csp_for(settings):
+    """CSP with the exact WebSocket origin added to connect-src. 'self' covers it in CSP3, but not in every browser."""
+    return CSP.replace("connect-src 'self';", f"connect-src 'self' {websocket_origin(settings.origin)};")
 MANAGED_HEADERS = {b"cache-control", b"x-content-type-options", b"referrer-policy", b"x-frame-options",
                    b"strict-transport-security", b"content-security-policy", b"content-security-policy-report-only"}
 
@@ -191,6 +205,7 @@ class RequestGuard:
     def __init__(self, app, settings):
         self.app, self.settings = app, settings
         self.permitted = frozenset({urlsplit(settings.origin).netloc, "127.0.0.1:8000", "localhost:8000", *settings.extra_hosts})
+        self.csp = csp_for(settings).encode("ascii")
         # Requests on a route that uses the client key (CLIENT_KEY_ROUTES) without a valid client header.
         self.unidentified = 0
         # Health probes come from the hosting platform itself, not through the edge, so they carry no client
@@ -208,7 +223,7 @@ class RequestGuard:
         if scope["path"] == "/health":
             self.health_without_client += 1
             return None
-        if (scope["method"], scope["path"]) in CLIENT_KEY_ROUTES:
+        if (scope.get("method"), scope["path"]) in CLIENT_KEY_ROUTES:
             # Counted only where the key is used. The line carries a fixed classification, never a raw value,
             # and is written at 1, 10, 100, ... so a flood cannot flood the log.
             self.unidentified += 1
@@ -219,9 +234,31 @@ class RequestGuard:
         # socket peer; only the routes above count it.
         return UNIDENTIFIED_CLIENT
 
+    async def guard_websocket(self, scope, receive, send):
+        """A WebSocket handshake passes the same Host, mode and client checks as HTTP, plus an exact Origin match
+        (a missing Origin is refused). A refusal closes before accept, so the endpoint never runs and no data is sent."""
+        headers = dict(scope["headers"])
+        origin = headers.get(b"origin")
+        refused = (headers.get(b"host", b"").decode("latin1") not in self.permitted
+                   or self.settings.mode != "local"
+                   or origin is None or origin.decode("latin1") != self.settings.origin)
+        if refused:
+            message = await receive()
+            if message["type"] == "websocket.connect":
+                await send({"type": "websocket.close", "code": feed.FORBIDDEN, "reason": ""})
+            return
+        forwarded = self.identify(scope)
+        if forwarded is not None:
+            scope = {**scope, "client": (forwarded, 0)}
+        await self.app(scope, receive, send)
+
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        if scope["type"] == "lifespan":
             return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            return await self.guard_websocket(scope, receive, send)
+        if scope["type"] != "http":
+            return                                # no other scope type is served
         headers = dict(scope["headers"])
         host = headers.get(b"host", b"").decode("latin1")
         failure = None
@@ -260,7 +297,7 @@ class RequestGuard:
                 started = True
                 added = [(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
                          (b"referrer-policy", b"no-referrer"), (b"x-frame-options", b"DENY"),
-                         (b"content-security-policy", CSP.encode("ascii"))]
+                         (b"content-security-policy", self.csp)]
                 if self.settings.hosted:
                     added += [(b"strict-transport-security", b"max-age=31536000")]
                 message["headers"] = [(k, v) for k, v in message.get("headers", []) if k.lower() not in MANAGED_HEADERS] + added
@@ -284,6 +321,9 @@ def create_app(settings: Settings | None = None):
     gateway = Gateway(db, settings)
     visitors = VisitorService(db, settings, gateway.audit)
     auth.visitors, gateway.visitors = visitors, visitors
+    hub = feed.FeedHub()
+    gateway.audit.feed, auth.feed = hub, hub
+    feed.install(db.sessions, hub)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -311,6 +351,16 @@ def create_app(settings: Settings | None = None):
             gateway.recover(restart=True)
         else:
             gateway.load_due()
+        # The live feed starts from the stored head, with the visitor accounts that can still produce events (an open
+        # session or a pending transfer). Startup reads only; an idle process reads nothing for the feed afterwards.
+        with db.transaction() as s:
+            head = s.get(AuditHead, 1)
+            for identifier in s.scalars(select(User.id).where(User.role == "VISITOR", or_(
+                    User.id.in_(select(SessionRecord.user_id)),
+                    User.id.in_(select(Transfer.actor_id).where(Transfer.state.in_(["SCANNING", "ALLOWED", "RELEASE_STARTED"])))))
+                    .limit(feed.VISITOR_IDS_MAX)):
+                hub.visitors.add(identifier)
+        hub.attach(asyncio.get_running_loop(), head.sequence if head else 0)
         log_peak_memory("at startup")
 
         async def maintenance():
@@ -330,6 +380,8 @@ def create_app(settings: Settings | None = None):
         try:
             yield
         finally:
+            # Feed connections close with GOING_AWAY before the lifespan counts as finished (bounded wait).
+            await hub.shutdown()
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
@@ -341,7 +393,7 @@ def create_app(settings: Settings | None = None):
         description="Local authenticated detection and single-use verified transfer gateway.",
         responses={code: {"model": ErrorView} for code in (400, 401, 403, 404, 409, 413, 415, 422, 429, 503)})
     app.state.db, app.state.auth, app.state.settings = db, auth, settings
-    app.state.gateway, app.state.visitors = gateway, visitors
+    app.state.gateway, app.state.visitors, app.state.feed = gateway, visitors, hub
     app.state.intake_slots = anyio.CapacityLimiter(2)
     app.add_middleware(RequestGuard, settings=settings)
 
@@ -615,6 +667,7 @@ def create_app(settings: Settings | None = None):
     install_routes(app, principal, intake)
     install_canary_routes(app, principal)
     install_presentation(app, principal)
+    install_feed_routes(app, COOKIE)
     if settings.frontend_dir is not None:
         install_static(app, settings.frontend_dir, lambda: error_response("NOT_FOUND", 404))   # last: it is a catch-all
     return app

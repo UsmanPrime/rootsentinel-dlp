@@ -21,6 +21,7 @@ from app.audit_keys import provision, provision_signing
 from app.auth import HASHER
 from app.config import StoragePaths, validate_external_path
 from app.db import Database
+from app.feed import UVICORN_WS
 from app.models import User
 from app.settings import SOURCE_ROOT, Settings
 
@@ -62,7 +63,7 @@ def main():
     db.engine.dispose()
     (root / "credential.json").write_text(json.dumps({"username": "conc-admin", "password": password}), encoding="utf-8")
     install_hold()
-    uvicorn.run(create_app(settings), host="127.0.0.1", port=port, access_log=False, proxy_headers=False, workers=1)
+    uvicorn.run(create_app(settings), host="127.0.0.1", port=port, access_log=False, proxy_headers=False, workers=1, **UVICORN_WS)
 
 
 if __name__ == "__main__":

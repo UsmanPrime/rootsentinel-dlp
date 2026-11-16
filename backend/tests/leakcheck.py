@@ -2,6 +2,7 @@
 
 A test module ends clean when, after a short grace period:
   - no application lifespan is still running (each one owns a maintenance loop);
+  - no live feed connection is still open (app.feed);
   - no thread started during the module is still alive, other than daemon threads that are not test client portals.
     A TestClient (or a WebSocket session opened from one) runs its event loop on a daemon thread named
     asyncio-portal-*, so those are counted even though they are daemon threads.
@@ -11,7 +12,7 @@ The grace period is spent only while something is still alive, so a clean module
 import threading
 import time
 
-from app import api
+from app import api, feed
 
 PORTAL_PREFIX = "asyncio-portal-"
 GRACE_SECONDS = 2.0
@@ -32,6 +33,9 @@ def leaks(baseline, grace=GRACE_SECONDS):
         lifespans = api.running_lifespans()
         if lifespans:
             found.append(f"{lifespans} application lifespan(s) still running")
+        sockets = feed.live_connections()
+        if sockets:
+            found.append(f"{sockets} live feed connection(s) still open")
         threads = sorted(thread.name for thread in watched_threads() - baseline)
         if threads:
             found.append(f"threads still alive: {', '.join(threads)}")
