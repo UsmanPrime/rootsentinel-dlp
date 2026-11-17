@@ -49,6 +49,8 @@ def test_the_message_has_exactly_the_allowed_keys(kind):
 def test_no_forbidden_field_or_value_reaches_a_message(kind):
     actor = str(uuid4())
     event = payload(kind, actor_id=actor, **dict(list(SECRET_DETAILS.items())[:10]))
+    # Keep allowed public data disjoint from the forbidden-value sentinels.
+    event = event.model_copy(update={"resource_id": "00000000-0000-4000-8000-000000000001"})
     text = feed.encode(feed.serialize(event, "ACCOUNT"))
     keys = set(json.loads(text))
     assert not keys & FORBIDDEN_KEYS
