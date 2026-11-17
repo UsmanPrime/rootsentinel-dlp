@@ -112,7 +112,9 @@ class AuthService:
         with self.db.transaction() as s:
             user = s.scalar(select(User).where(User.username == username))
             try:
-                valid = HASHER.verify(user.password_hash if user else self.dummy_hash, password)
+                # Visitor hashes are intentional no-password markers; use the unknown-account verification work.
+                encoded = self.dummy_hash if user is None or user.role == "VISITOR" else user.password_hash
+                valid = HASHER.verify(encoded, password)
             except VerifyMismatchError:
                 valid = False
             if not valid or user is None or not user.enabled or user.role == "VISITOR":
