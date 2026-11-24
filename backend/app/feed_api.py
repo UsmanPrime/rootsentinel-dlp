@@ -35,22 +35,29 @@ def install_feed_routes(app, cookie_name):
             attempts.check("ip:" + digest(client))
         except DomainError:
             return await refuse(websocket, feed.RATE_LIMITED)
-        try:
-            principal, expires_at = await run_in_threadpool(auth.authenticate_socket, websocket.cookies.get(cookie_name))
-        except DomainError:
+        token = websocket.cookies.get(cookie_name)
+        if not token or len(token) != 43:
             return await refuse(websocket, feed.SESSION_ENDED)
-        except Exception:
+        admission = hub.begin_admission(digest(token))
+        if admission is None:
             return await refuse(websocket, feed.TRY_LATER)
-        if principal.role not in FEED_ROLES:
-            return await refuse(websocket, feed.FORBIDDEN)
-        loop = asyncio.get_running_loop()
-        connection = feed.Connection(websocket, principal, client,
-                                     feed.monotonic_deadline(expires_at, now(), loop.time()), loop.time())
-        await websocket.accept()
-        # The caps are checked after accept so that nothing is awaited between the check and the registration at the
-        # start of serve(); a refused client still gets a close code it can act on.
-        full = hub.admits(principal, client)
-        if full is not None or not hub.open:
-            hub.refusals()
-            return await websocket.close(code=full or feed.GOING_AWAY)
-        await feed.serve(hub, connection)
+        try:
+            try:
+                principal, expires_at = await run_in_threadpool(auth.authenticate_socket, token)
+            except DomainError:
+                return await refuse(websocket, feed.SESSION_ENDED)
+            except Exception:
+                return await refuse(websocket, feed.TRY_LATER)
+            if principal.role not in FEED_ROLES:
+                return await refuse(websocket, feed.FORBIDDEN)
+            loop = asyncio.get_running_loop()
+            moment = loop.time()
+            connection = feed.Connection(websocket, principal, client,
+                                         feed.monotonic_deadline(expires_at, now(), moment), moment)
+            await websocket.accept()
+            refusal = hub.admit(admission, connection, loop.time())
+            if refusal is not None:
+                return await refuse(websocket, refusal)
+        finally:
+            hub.release_admission(admission)
+        await feed.serve(hub, connection, registered=True)

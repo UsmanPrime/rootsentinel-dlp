@@ -243,6 +243,14 @@ decision or release, and is never a credential. Code: `backend/app/feed.py`, `ba
 | Script injection through event fields | The panel renders text nodes only; the interface has no `innerHTML` or `dangerouslySetInnerHTML`; the CSP stays without `unsafe-inline` and names the exact WebSocket origin in `connect-src` (`LiveFeed.test.tsx`, `test_the_csp_header_names_the_exact_websocket_origin_and_nothing_wider`, `browser_live_feed.py`) | None known |
 | A socket outlives the server or a test | Shutdown closes every socket with 1001 before the lifespan ends; a cancelled connection always unregisters; the test suite's leak check fails a module that leaves a lifespan, a socket or a test portal running (`test_shutdown_closes_every_socket_with_going_away_before_the_lifespan_ends`, `test_a_cancelled_connection_still_unregisters_frees_the_caps_and_gets_no_events`, `test_leak_check.py`) | Under uvicorn, a SIGTERM makes the server close open sockets itself (code 1012) before the lifespan runs; the interface reconnects after the restart |
 
+In the server process, a bounded admission ticket spans the session read and socket registration. A session
+revocation invalidates overlapping tickets and cuts off matching registered sockets before the database commit.
+That cutoff prevents new queue entries and new send permissions for hello, heartbeats and already queued events.
+A send that acquired permission before the cutoff may still complete. The cutoff holds even if the asynchronous close
+is delayed. A successful revocation closes with 4401. A rolled back revocation can require a reconnect because the
+interrupted feed may have missed events. Neither path changes an independent session for the same user. The admission
+and delivery guard adds no database calls, and does not coordinate with separate server, CLI or bootstrap processes.
+
 Known limitation found while testing the feed, not changed by it: the audit service's in-memory transparency tree counts a
 released savepoint as committed. The application uses no savepoints; if one were added and its outer transaction rolled
 back, the next append would be refused with `AUDIT_LOG_ROLLBACK` (fails closed).

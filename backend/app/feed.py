@@ -5,11 +5,12 @@ transaction that wrote the event has committed; a client that misses a message f
 reads the events again from GET /api/v1/audit/events. Nothing here takes part in a decision or a release, and nothing
 here touches the database except the one session check when a connection is opened (docs/threat-model.md, live feed).
 
-Threads: audit events are written in worker threads. The only thing a worker does for the feed is build a small dict
-and, after its commit, hand the list to the event loop with call_soon_threadsafe. Delivery runs on the event loop.
+Audit workers stage summaries and hand them to the event loop after commit. Auth workers fence revocation through
+the admission lock before commit. Queue operations, socket I/O and transport closure run on the event loop.
 """
 import asyncio
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 import json
 import logging
 import threading
@@ -17,6 +18,8 @@ import weakref
 
 import anyio
 from sqlalchemy import event
+
+from .errors import DomainError
 
 LOG = logging.getLogger("rootsentinel.feed")
 PATH = "/api/v1/feed"
@@ -40,6 +43,8 @@ HEARTBEAT_SECONDS = 25.0        # the server's own heartbeat, carrying the last 
 LIFETIME_SECONDS = 900.0        # every connection is re-authenticated at least this often
 ATTEMPTS_PER_IP_MINUTE = 20     # connection attempts, checked before the session lookup
 ATTEMPTS_GLOBAL_MINUTE = 60
+PENDING_CAP = 64                # tickets held only between handshake reservation and completion
+REVOCATION_CAP = 64             # in-flight transactions; never evict a fence to make room
 SHUTDOWN_SECONDS = 5.0          # well inside the host's 30 s SIGTERM window
 VISITOR_IDS_MAX = 4096          # bounded memory for the visitor label
 
@@ -140,6 +145,9 @@ class Connection:
         self.queue = asyncio.Queue(maxsize=QUEUE_SIZE)
         self.stop = asyncio.Event()
         self.close_code = None
+        self.session_digest = None
+        self.delivery_cutoff = False
+        self.revoked = False
         self.lifetime_end = loop_time + LIFETIME_SECONDS
         self.expiry = expires_at          # a loop time, or None
 
@@ -157,6 +165,12 @@ class Connection:
         self.stop.set()
 
 
+class Admission:
+    def __init__(self, session_digest):
+        self.session_digest = session_digest
+        self.refusal = None
+
+
 class FeedHub:
     def __init__(self):
         self.loop = None
@@ -167,6 +181,10 @@ class FeedHub:
         self.publish_failures = Throttled("live feed: events could not be handed to the event loop; the feed will show a gap")
         self.refusals = Throttled("live feed: connection refused")
         self.drained = None
+        self.admission_lock = threading.Lock()
+        self.pending = set()
+        self.revocations = {}           # digest -> count of distinct in-flight transaction tickets
+        self.revocation_count = 0
         _HUBS.add(self)
 
     # ---- lifecycle (event loop) -------------------------------------------------------------------------------
@@ -193,13 +211,102 @@ class FeedHub:
                 LOG.warning("live feed: %d connection(s) did not close at shutdown", len(self.connections))
 
     def register(self, connection):
+        with self.admission_lock:
+            self._register(connection)
+
+    def _register(self, connection):
         self.connections.add(connection)
         self.drained.clear()
 
     def unregister(self, connection):
-        self.connections.discard(connection)
-        if not self.connections and self.drained is not None:
-            self.drained.set()
+        with self.admission_lock:
+            self.connections.discard(connection)
+            while not connection.queue.empty():
+                connection.queue.get_nowait()
+            if not self.connections and self.drained is not None:
+                self.drained.set()
+
+    def begin_admission(self, session_digest):
+        with self.admission_lock:
+            if len(self.pending) >= PENDING_CAP or session_digest in self.revocations:
+                return None
+            admission = Admission(session_digest)
+            self.pending.add(admission)
+            return admission
+
+    def release_admission(self, admission):
+        with self.admission_lock:
+            self.pending.discard(admission)
+
+    def admit(self, admission, connection, moment):
+        with self.admission_lock:
+            if admission not in self.pending:
+                return TRY_LATER
+            if admission.refusal is not None:
+                return admission.refusal
+            if connection.expiry is not None and connection.expiry <= moment:
+                return SESSION_ENDED
+            if not self.open:
+                return GOING_AWAY
+            full = self.admits(connection.principal, connection.client)
+            if full is not None:
+                return full
+            self.pending.remove(admission)
+            connection.session_digest = admission.session_digest
+            self._register(connection)
+            return None
+
+    @contextmanager
+    def revoking(self, session_digest, session_id):
+        """Fence delivery before commit. The caller exits this context after its transaction exits."""
+        with self.admission_lock:
+            if self.revocation_count >= REVOCATION_CAP:
+                raise DomainError("AUTHENTICATION_UNAVAILABLE", 503)
+            self.revocation_count += 1
+            self.revocations[session_digest] = self.revocations.get(session_digest, 0) + 1
+            for admission in self.pending:
+                if admission.session_digest == session_digest and admission.refusal is None:
+                    admission.refusal = TRY_LATER
+            for connection in self.connections:
+                if connection.session_digest == session_digest:
+                    connection.delivery_cutoff = True
+        committed = False
+        try:
+            yield
+            committed = True
+        finally:
+            retry = []
+            with self.admission_lock:
+                remaining = self.revocations[session_digest] - 1
+                self.revocation_count -= 1
+                if remaining:
+                    self.revocations[session_digest] = remaining
+                else:
+                    del self.revocations[session_digest]
+                if committed:
+                    for admission in self.pending:
+                        if admission.session_digest == session_digest:
+                            admission.refusal = SESSION_ENDED
+                for connection in self.connections:
+                    if connection.session_digest == session_digest:
+                        if committed:
+                            connection.revoked = True
+                        elif not remaining and not connection.revoked:
+                            retry.append(connection)
+            if committed:
+                self.end_session(session_id)
+            elif retry:
+                self._schedule_close(self._retry_connections, retry)
+
+    def permit_send(self, connection):
+        """Authorize exactly one frame. An authorized send may finish after the cutoff."""
+        with self.admission_lock:
+            return not connection.delivery_cutoff and connection.close_code is None
+
+    def offer(self, connection, text):
+        with self.admission_lock:
+            if not connection.delivery_cutoff:
+                connection.offer(text)
 
     def admits(self, principal, client):
         """None when there is room, otherwise the close code."""
@@ -239,10 +346,13 @@ class FeedHub:
 
     def end_session(self, session_id):
         """A session was revoked in this process (sign-out, a new sign-in): close its connections. Never raises."""
+        self._schedule_close(self._end_session, session_id)
+
+    def _schedule_close(self, callback, argument):
         try:
             loop = self.loop
             if loop is not None and not loop.is_closed():
-                loop.call_soon_threadsafe(self._end_session, session_id)
+                loop.call_soon_threadsafe(callback, argument)
         except Exception:
             self.publish_failures()
 
@@ -253,7 +363,7 @@ class FeedHub:
                 self.last_sequence = max(self.last_sequence, message["seq"])
                 text = encode(message)
                 for connection in list(self.connections):
-                    connection.offer(text)
+                    self.offer(connection, text)
         except Exception:
             self.publish_failures()
 
@@ -261,6 +371,11 @@ class FeedHub:
         for connection in list(self.connections):
             if connection.principal.session_id == session_id:
                 connection.end(SESSION_ENDED)
+
+    def _retry_connections(self, connections):
+        for connection in connections:
+            with self.admission_lock:
+                connection.end(SESSION_ENDED if connection.revoked else RECONNECT)
 
 
 STAGED = "rootsentinel.feed.staged"
@@ -328,17 +443,20 @@ class InboundLimit:
         return True
 
 
-async def serve(hub, connection):
+async def serve(hub, connection, *, registered=False):
     """Run one accepted connection until it ends; always unregisters, and closes with its code when it can.
 
     Built on anyio (a task group and cancel scopes), like Starlette itself: the ASGI server may cancel this task at
     any time (the client aborted, the server is stopping), and anyio's cancellation must stay balanced for the
     caller's own cancel scope to absorb it. Raw asyncio tasks, waits and timeouts in here broke that balance."""
     websocket, loop = connection.websocket, asyncio.get_running_loop()
-    hub.register(connection)
+    if not registered:
+        hub.register(connection)
     try:
-        await websocket.send_text(encode({"v": 1, "type": "hello", "head": hub.last_sequence,
-                                          "heartbeat": HEARTBEAT_SECONDS, "lifetime": LIFETIME_SECONDS}))
+        hello = encode({"v": 1, "type": "hello", "head": hub.last_sequence,
+                        "heartbeat": HEARTBEAT_SECONDS, "lifetime": LIFETIME_SECONDS})
+        if hub.permit_send(connection):
+            await websocket.send_text(hello)
         deadline = connection.lifetime_end if connection.expiry is None else min(connection.lifetime_end, connection.expiry)
         with anyio.move_on_after(max(0.0, deadline - loop.time())) as limit:
             async with anyio.create_task_group() as group:
@@ -356,9 +474,11 @@ async def serve(hub, connection):
         # against the caps and stop being offered events.
         hub.unregister(connection)
     # Only reached when this task was not cancelled.
-    if connection.close_code is not None:
+    with hub.admission_lock:
+        code = SESSION_ENDED if connection.revoked else connection.close_code
+    if code is not None:
         try:
-            await websocket.close(code=connection.close_code)
+            await websocket.close(code=code)
         except Exception:
             return                  # the peer may already be gone; nothing is left to do for it
 
@@ -399,6 +519,8 @@ async def _send(hub, connection):
             text = await connection.queue.get()
         if text is None:
             text = encode({"v": 1, "type": "heartbeat", "head": hub.last_sequence})
+        if not hub.permit_send(connection):
+            return
         await connection.websocket.send_text(text)
 
 

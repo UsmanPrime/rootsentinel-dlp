@@ -1,5 +1,6 @@
 """Opaque sessions, Argon2id, and bounded single-worker login throttling."""
 from collections import OrderedDict
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import timedelta
 from hashlib import sha256
@@ -93,7 +94,7 @@ class AuthService:
         if not self.hash_slots.acquire(blocking=False):
             raise DomainError("LOGIN_CAPACITY", 503)
         try:
-            result, replaced = self._login(username, password, previous)
+            result = self._login(username, password, previous)
         except DomainError:
             raise
         except Exception as exc:
@@ -102,14 +103,13 @@ class AuthService:
             raise DomainError("AUTHENTICATION_UNAVAILABLE", 503) from None
         finally:
             self.hash_slots.release()
-        if replaced and self.feed is not None:
-            self.feed.end_session(replaced)       # after the commit; never raises
         if self.visitors is not None:
             self.visitors.cleanup()  # lazy and bounded; never raises, never delays or fails a sign-in
         return result
 
     def _login(self, username, password, previous):
-        with self.db.transaction() as s:
+        # The transaction exits first. A commit error reaches the revocation guard as a rollback.
+        with ExitStack() as revocation, self.db.transaction() as s:
             user = s.scalar(select(User).where(User.username == username))
             try:
                 # Visitor hashes are intentional no-password markers; use the unknown-account verification work.
@@ -121,15 +121,17 @@ class AuthService:
                 raise DomainError("INVALID_CREDENTIALS", 401)
             if HASHER.check_needs_rehash(user.password_hash):
                 user.password_hash = HASHER.hash(password)
-            replaced = None
             if previous:
-                replaced = s.scalar(update(SessionRecord).where(SessionRecord.token_digest == digest(previous))
+                previous_digest = digest(previous)
+                replaced = s.scalar(update(SessionRecord).where(SessionRecord.token_digest == previous_digest)
                                     .values(revoked_at=now()).returning(SessionRecord.id))
+                if replaced is not None and self.feed is not None:
+                    revocation.enter_context(self.feed.revoking(previous_digest, replaced))
             token = secrets.token_urlsafe(32)
             csrf = csrf_for(token)
             s.add(SessionRecord(user_id=user.id, token_digest=digest(token), csrf_digest=digest(csrf),
                                 expires_at=now() + timedelta(seconds=self.settings.session_seconds)))
-            return (token, AuthView(user=UserView(id=user.id, username=user.username, role=user.role), csrf_token=csrf)), replaced
+            return token, AuthView(user=UserView(id=user.id, username=user.username, role=user.role), csrf_token=csrf)
 
     def authenticate(self, token: str | None, csrf: str | None = None, mutation=False) -> Principal:
         if not token or len(token) != 43:
@@ -165,13 +167,13 @@ class AuthService:
             return Principal(user.id, user.username, user.role, session.id), session.expires_at
 
     def logout(self, principal: Principal):
-        try:
-            if principal.role == "VISITOR" and self.visitors is not None:
-                return self.visitors.end(principal)
-            with self.db.transaction() as s:
-                s.execute(update(SessionRecord).where(SessionRecord.id == principal.session_id).values(revoked_at=now()))
-        finally:
-            # Only reached with the revocation committed, or with an error that left the session as it was; closing the
-            # feed early in the second case costs one reconnect, never access.
-            if self.feed is not None:
-                self.feed.end_session(principal.session_id)
+        if principal.role == "VISITOR" and self.visitors is not None:
+            return self.visitors.end(principal)
+        with ExitStack() as revocation, self.db.transaction() as s:
+            statement = update(SessionRecord).where(SessionRecord.id == principal.session_id).values(revoked_at=now())
+            if self.feed is None:
+                s.execute(statement)
+            else:
+                session_digest = s.scalar(statement.returning(SessionRecord.token_digest))
+                if session_digest is not None:
+                    revocation.enter_context(self.feed.revoking(session_digest, principal.session_id))

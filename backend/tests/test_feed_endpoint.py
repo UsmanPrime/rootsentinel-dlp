@@ -1,18 +1,23 @@
 """The live feed endpoint: handshake refusals, delivery after commit, session lifecycle, limits and shutdown."""
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import update
-from starlette.websockets import WebSocketDisconnect
+from sqlalchemy import event, update
+from sqlalchemy.exc import OperationalError
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import app.auth as auth_module
 import app.feed as feed
 from app.api import create_app, running_lifespans
 from app.db import now
+from app.errors import DomainError
 from app.models import SessionRecord, User
 from app.visitors import VISITOR_ROUTES
 
@@ -289,6 +294,181 @@ def test_signing_in_again_closes_the_replaced_sessions_socket(system, credential
             receive_json(socket)
             sign_in(client, credentials, "analyst")               # the old cookie is sent and revoked
             assert closed_with(socket)[0] == feed.SESSION_ENDED
+
+
+@pytest.mark.parametrize("operation", ["logout", "replace"])
+def test_pending_admission_is_invalidated_by_committed_revocation(system, credentials, monkeypatch, operation):
+    original_accept = WebSocket.accept
+    with app_client(system[0]) as client:
+        sign_in(client, credentials, "analyst")
+        hub = client.app.state.feed
+        release = None
+
+        async def accepted(socket, *args, **kwargs):
+            nonlocal release
+            assert len(hub.pending) == 1
+            release = anyio.Event()
+            await original_accept(socket, *args, **kwargs)
+            with anyio.fail_after(5):
+                await release.wait()
+
+        monkeypatch.setattr(WebSocket, "accept", accepted)
+        with connect(client) as socket:
+            try:
+                if operation == "logout":
+                    assert client.post("/api/v1/auth/logout").status_code == 204
+                else:
+                    sign_in(client, credentials, "analyst")
+            finally:
+                client.portal.call(release.set)
+            assert closed_with(socket) == (feed.SESSION_ENDED, [])
+        assert not hub.pending and not hub.revocations
+        assert_hub_drained(client, [])
+        if operation == "replace":
+            monkeypatch.setattr(WebSocket, "accept", original_accept)
+            with connect(client) as replacement:
+                assert receive_json(replacement)["type"] == "hello"
+
+
+def test_committed_cutoff_protects_registered_socket_while_close_is_pending(system, credentials, monkeypatch):
+    with app_client(system[0]) as client:
+        sign_in(client, credentials, "analyst")
+        hub = client.app.state.feed
+        scheduled = []
+        monkeypatch.setattr(hub, "_schedule_close", lambda callback, arg: scheduled.append((callback, arg)))
+        independent = TestClient(client.app, base_url=LOCAL)
+        independent.headers["origin"] = LOCAL
+        sign_in(independent, credentials, "analyst")
+        with connect(client) as socket, connect(independent) as other:
+            assert receive_json(socket)["type"] == receive_json(other)["type"] == "hello"
+            connections = list(hub.connections)
+            assert client.post("/api/v1/auth/logout").status_code == 204
+            assert len(scheduled) == 1
+            muted, = [connection for connection in connections if connection.revoked]
+            live, = [connection for connection in connections if connection is not muted]
+            assert not hub.permit_send(muted) and hub.permit_send(live)
+            payload = {"v": 1, "type": "event", "seq": 1, "kind": "AUDIT_VERIFIED",
+                       "ts": "test", "actor_kind": "SYSTEM", "resource_id": None}
+            client.portal.call(hub._deliver, [payload])
+            assert receive_json(other) == payload
+            assert muted.queue.empty()
+            callback, arg = scheduled.pop()
+            client.portal.call(callback, arg)
+            assert closed_with(socket) == (feed.SESSION_ENDED, [])
+        assert_hub_drained(client, connections)
+        assert not hub.pending and not hub.revocations
+
+
+def test_replacement_rollback_closes_muted_feed_but_preserves_session(system, credentials):
+    with app_client(system[0]) as client:
+        sign_in(client, credentials, "analyst")
+        hub = client.app.state.feed
+        engine = client.app.state.db.engine
+
+        def fail_insert(connection, cursor, statement, parameters, context, executemany):
+            if statement.startswith("INSERT INTO sessions "):
+                raise OperationalError("synthetic", {}, Exception("synthetic"))
+
+        with connect(client) as socket:
+            assert receive_json(socket)["type"] == "hello"
+            event.listen(engine, "before_cursor_execute", fail_insert)
+            try:
+                response = client.post("/api/v1/auth/login", json={"username": "analyst", "password": credentials[0]})
+            finally:
+                event.remove(engine, "before_cursor_execute", fail_insert)
+            assert response.status_code == 503
+            assert closed_with(socket) == (feed.RECONNECT, [])
+        assert not hub.pending and not hub.revocations and hub.revocation_count == 0
+        with connect(client) as resumed:
+            assert receive_json(resumed)["type"] == "hello"
+
+
+def make_admission(hub):
+    principal = auth_module.Principal(uuid4(), "analyst", "ANALYST", uuid4())
+    connection = feed.Connection(None, principal, "test-peer", None, 0)
+    ticket = hub.begin_admission("synthetic-digest")
+    assert ticket is not None
+    return ticket, connection
+
+
+def test_guard_limits_and_overlapping_revocation_cleanup(monkeypatch):
+    monkeypatch.setattr(feed, "PENDING_CAP", 1)
+    monkeypatch.setattr(feed, "REVOCATION_CAP", 2)
+    hub = feed.FeedHub()
+    ticket, connection = make_admission(hub)
+    assert hub.begin_admission("independent") is None
+    with hub.revoking(ticket.session_digest, connection.principal.session_id):
+        with pytest.raises(RuntimeError):
+            with hub.revoking(ticket.session_digest, connection.principal.session_id):
+                with pytest.raises(DomainError) as saturated:
+                    with hub.revoking("independent", uuid4()):
+                        pytest.fail("admitted beyond the revocation limit")
+                assert saturated.value.status == 503
+                raise RuntimeError("synthetic rollback")
+        assert hub.revocation_count == 1
+        assert hub.begin_admission(ticket.session_digest) is None
+        assert hub.admit(ticket, connection, 0) == feed.TRY_LATER
+    assert hub.admit(ticket, connection, 0) == feed.SESSION_ENDED
+    hub.release_admission(ticket)
+    assert not hub.pending and not hub.revocations and hub.revocation_count == 0
+    fresh = hub.begin_admission("independent")
+    assert fresh is not None
+    hub.release_admission(fresh)
+
+
+def test_cutoff_allows_only_a_previously_authorized_inflight_send():
+    async def scenario():
+        hub = feed.FeedHub()
+        hub.attach(asyncio.get_running_loop(), 0)
+        ticket, connection = make_admission(hub)
+        started, finish = asyncio.Event(), asyncio.Event()
+        frames = []
+
+        async def send_text(text):
+            frames.append(text)
+            started.set()
+            await finish.wait()
+
+        connection.websocket = SimpleNamespace(send_text=send_text)
+        assert hub.admit(ticket, connection, 0) is None
+        hub.offer(connection, "authorized")
+        hub.offer(connection, "still queued")
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as group:
+                group.start_soon(feed._send, hub, connection)
+                await started.wait()
+                with hub.revoking(ticket.session_digest, connection.principal.session_id):
+                    hub.offer(connection, "forbidden")
+                    assert connection.queue.qsize() == 1
+                    assert not hub.permit_send(connection)
+                finish.set()
+        assert frames == ["authorized"]
+        hub.unregister(connection)
+        assert connection.queue.empty() and not hub.connections
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError, WebSocketDisconnect])
+def test_admission_ticket_is_released_when_accept_is_interrupted(system, credentials, monkeypatch, error):
+    with app_client(system[0]) as client:
+        sign_in(client, credentials, "analyst")
+        app = client.app
+        hub = app.state.feed
+        endpoint = next(route.endpoint for route in app.routes if route.path == feed.PATH and
+                        not hasattr(route, "methods"))
+
+        async def accept():
+            assert len(hub.pending) == 1
+            raise error()
+
+        async def interrupted():
+            socket = SimpleNamespace(client=None, cookies=client.cookies, accept=accept)
+            with pytest.raises(error):
+                await endpoint(socket)
+
+        client.portal.call(interrupted)
+        assert not hub.pending and not hub.revocations and not hub.connections
 
 
 def test_session_expiry_closes_the_socket_without_a_database_call(system, credentials, monkeypatch):
