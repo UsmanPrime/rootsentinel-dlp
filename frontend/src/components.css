@@ -539,3 +539,34 @@ th[aria-sort="descending"] .sort-button {
   border-bottom-color: var(--accent);
   color: var(--text);
 }
+.live-feed-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+}
+.live-feed-state[data-state="live"] strong,
+.live-feed-state[data-state="resynced"] strong {
+  color: var(--allow);
+}
+.live-feed-state[data-state="reconnecting"] strong,
+.live-feed-state[data-state="paused"] strong {
+  color: var(--warning);
+}
+.live-feed-state[data-state="offline"] strong,
+.live-feed-state[data-state="ended"] strong {
+  color: var(--danger);
+}
+.live-feed-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.live-feed-list li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}

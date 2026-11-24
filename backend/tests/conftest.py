@@ -20,6 +20,35 @@ from app.db import Database
 from app.models import User
 from app.settings import Settings
 
+from . import leakcheck
+
+
+# ---------------------------------------------------------------------------------------------- the leak check
+# Every test module must stop everything it starts (docs/testing.md, leak check). The fixture is autouse and module
+# scoped, so it is set up before and torn down after every other fixture of the module; a leak fails the module's last
+# test as a teardown error. The session hooks are the backstop for anything started outside a module.
+LEAK_BASELINE = pytest.StashKey[set]()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def no_leaks_after_module():
+    baseline = leakcheck.watched_threads()
+    yield
+    found = leakcheck.leaks(baseline)
+    if found:
+        pytest.fail("test module left work running: " + "; ".join(found), pytrace=False)
+
+
+def pytest_sessionstart(session):
+    session.config.stash[LEAK_BASELINE] = leakcheck.watched_threads()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    found = leakcheck.leaks(session.config.stash.get(LEAK_BASELINE, set()))
+    if found:
+        print("\nleak check: the test session left work running: " + "; ".join(found))
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
 
 def write_signing_key(path, seeds=None):
     """A throwaway Ed25519 tree-head signing key file in the documented format. Returns the path."""

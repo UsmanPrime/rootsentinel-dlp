@@ -22,6 +22,7 @@ from app.transparency import SigningKeys
 from app.auth import HASHER
 from app.config import StoragePaths, validate_external_path
 from app.db import Database
+from app.feed import UVICORN_WS
 from app.models import User
 from app.settings import Settings, SOURCE_ROOT
 
@@ -68,7 +69,8 @@ def main():
             json.dump({"username": "browser-admin", "password": password}, handle)
         if os.name != "nt": credential_file.chmod(0o600)
         try:
-            uvicorn.run(create_app(settings), host="127.0.0.1", port=int(os.environ.get("ROOTSENTINEL_API_PORT", "8000")), access_log=False, proxy_headers=False)
+            uvicorn.run(create_app(settings), host="127.0.0.1", port=int(os.environ.get("ROOTSENTINEL_API_PORT", "8000")), access_log=False, proxy_headers=False,
+                        **UVICORN_WS)
         finally:
             credential_file.unlink(missing_ok=True)
 

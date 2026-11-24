@@ -112,6 +112,10 @@ allowed files without the agent.
   cover. Analysts filter and sort the queue, add notes, resolve incidents and export them as JSON.
 * **Tamper evident audit.** Decisions, releases and incident changes are recorded as events in an HMAC SHA-256 chain, with
   checkpoints stored outside the database. The audit page verifies the chain on demand. See the [audit spec](docs/audit-spec.md).
+* **Live feed.** Analysts and administrators see new audit events (decisions, releases, canary hits and changes, policy
+  changes) appear on the audit page without a refresh, over a same-origin WebSocket that checks the session and the exact
+  Origin. It is a notification only: every message carries the audit sequence number, and missed events are read again
+  from the audit record. See the [API](docs/api.md#live-feed) and the [threat model](docs/threat-model.md#live-feed-delta).
 * **Audit transparency log.** The audit events also form an RFC 9162 Merkle tree whose root the gateway signs with Ed25519 at
   every release. The Integrity page checks the signature, an event's inclusion proof and the log's consistency in the browser,
   and `scripts/witness.py` does the same from outside and verifies exported evidence offline.

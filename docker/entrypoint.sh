@@ -59,8 +59,12 @@ fi
 # One worker: the rate limiters, processing slots and audit ordering assume a single process.
 # --no-proxy-headers: uvicorn never rewrites the client address; the app picks it (ROOTSENTINEL_CLIENT_IP_HEADER or
 # ROOTSENTINEL_TRUSTED_PROXY_HOPS, otherwise the socket peer).
+# The live feed's WebSocket options. They must equal app.feed.UVICORN_WS (tests/test_feed_config.py checks this line).
+WS_FLAGS="--ws wsproto --ws-max-size 1024 --ws-ping-interval 25 --ws-ping-timeout 20 --ws-per-message-deflate false"
 if [ "$(id -u)" = "0" ]; then
+  # shellcheck disable=SC2086 # WS_FLAGS is a fixed list of words
   exec setpriv --reuid=10001 --regid=10001 --clear-groups env HOME="$SERVER_HOME" python -m uvicorn app.api:create_app --factory \
-    --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --no-proxy-headers
+    --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --no-proxy-headers $WS_FLAGS
 fi
-exec env HOME="$SERVER_HOME" python -m uvicorn app.api:create_app --factory --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --no-proxy-headers
+# shellcheck disable=SC2086 # WS_FLAGS is a fixed list of words
+exec env HOME="$SERVER_HOME" python -m uvicorn app.api:create_app --factory --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --no-proxy-headers $WS_FLAGS

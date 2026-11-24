@@ -91,6 +91,35 @@ visitor entry answers 404 and requests from existing visitor sessions answer 401
 **Known limitation.** A visitor's most recent events can be newer than the signed tree head, so a few of them have no
 inclusion proof until the next head is signed. This is expected and not an error.
 
+## Live feed
+
+The Activity and audit page shows new audit events without a refresh, for analysts and administrators. It is a
+notification only; the event chain on the same page is the record.
+
+**Verify at the freeze build.** After the deploy is live:
+
+1. Sign in as the presenter analyst in one browser and open Activity and audit. The Live feed panel must say **Live** within
+   a few seconds. In the browser's developer tools, Network, filter WS: one connection to `wss://rootsentinel-dlp.onrender.com/api/v1/feed`
+   with status 101.
+2. In a second browser (or a private window), enter as a visitor and evaluate the benign fixture on the Transfer gateway. The
+   analyst's panel must show `TRANSFER SUBMITTED`, `SCAN COMPLETED` and `DECISION ALLOWED` within 5 s, labelled visitor,
+   without a reload.
+3. Sign out in the analyst browser. The WS connection closes and no new one starts.
+4. In the Render log, confirm there is no `live feed:` warning. A line `live feed: connection refused` is expected only for
+   refused handshakes.
+5. Client identification for the per-address limits: open the feed from two different networks at once (two phones on
+   mobile data are enough). If both connect, nothing to do. If the second is refused while the first stays open, the edge
+   does not pass the client header on WebSocket upgrades and the per-address limits act as global ones; note it, it does
+   not affect enforcement.
+
+**Render and WebSockets.** Render has no maximum WebSocket duration. On a deploy or restart the instance gets SIGTERM and
+30 s to stop; the server closes open feeds and the page reconnects on its own once the new version is live. The free
+instance sleeps after 15 minutes without an inbound HTTP request or an inbound WebSocket message. An open feed pings every 25
+seconds, so it keeps the service awake while someone is watching it. The page closes the feed when its tab is hidden and
+after 30 minutes without input, and shows **Paused** with a Resume button, so a forgotten tab does not keep the service or
+the database awake. Each reconnect reads the session once (one database read); an open feed reconnects at least every 15
+minutes.
+
 ## Before a live demo
 
 1. Open `https://rootsentinel-dlp.onrender.com` in a browser and wait for the sign-in page.

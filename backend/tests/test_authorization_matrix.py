@@ -78,6 +78,9 @@ ACCESS = {
     ("get", "/api/v1/visitor/transparency/sth"): VISITOR_ONLY,
     ("get", "/api/v1/visitor/transparency/proof/inclusion"): VISITOR_ONLY,
 }
+# WebSocket routes are not in docs/openapi.json, so they have their own table. The live feed is for the roles that can
+# read the audit events; visitors are refused too (tests/test_feed_endpoint.py), and the route is not in VISITOR_ROUTES.
+WEBSOCKET_ACCESS = {"/api/v1/feed": PRIVILEGED}
 PROTECTED = b"SYNTHETIC-PROTECTED-" * 128
 BENIGN = b"Public synthetic matrix bytes.\n" * 40
 OCTET = {"Content-Type": "application/octet-stream"}
@@ -97,6 +100,37 @@ def documented_operations():
 
 def test_every_documented_operation_has_an_access_rule():
     assert documented_operations() == set(ACCESS), "add the new operation to ACCESS with its intended rule"
+
+
+def test_every_websocket_route_has_an_access_rule(system):
+    from starlette.routing import WebSocketRoute
+    from app.visitors import VISITOR_ROUTES
+    routes = {route.path for route in create_app(system[0]).routes if isinstance(route, WebSocketRoute)}
+    assert routes == set(WEBSOCKET_ACCESS), "add the new WebSocket route to WEBSOCKET_ACCESS with its intended rule"
+    assert not {route for _, route in VISITOR_ROUTES} & routes
+
+
+@pytest.mark.parametrize("path", sorted(WEBSOCKET_ACCESS))
+def test_websocket_authorization_matrix(world, path):
+    from starlette.websockets import WebSocketDisconnect
+    import app.feed as feed
+    from .feedsupport import connect, receive_json
+    url = "ws://127.0.0.1:5173" + path
+    for role in ROLES:
+        session = connect(world["clients"][role], url=url)
+        if role in ALLOWED[WEBSOCKET_ACCESS[path]]:
+            with session as socket:
+                assert receive_json(socket)["type"] == "hello", role
+        else:
+            with pytest.raises(WebSocketDisconnect) as refused:
+                with session:
+                    pass
+            assert refused.value.code == feed.FORBIDDEN, role
+    anonymous = TestClient(world["app"], base_url="http://127.0.0.1:5173")
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with connect(anonymous, url=url):
+            pass
+    assert refused.value.code == feed.SESSION_ENDED
 
 
 @pytest.fixture

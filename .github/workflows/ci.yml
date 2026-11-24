@@ -127,6 +127,8 @@ jobs:
             sleep 1
           done
           python -B scripts/browser_visitor.py
+          # The live feed journey on the same harness: an analyst's feed, a second browser, sign-out and a refused visitor.
+          python -B scripts/browser_live_feed.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -135,6 +137,7 @@ jobs:
             ${{ runner.temp }}/rootsentinel-browser-evidence/browser-report.json
             ${{ runner.temp }}/rootsentinel-browser-evidence/negative-browser-report.json
             ${{ runner.temp }}/rootsentinel-browser-evidence/visitor-browser-report.json
+            ${{ runner.temp }}/rootsentinel-browser-evidence/live-feed-browser-report.json
   postgres:
     runs-on: ubuntu-latest
     services:
