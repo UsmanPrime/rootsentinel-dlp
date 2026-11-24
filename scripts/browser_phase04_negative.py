@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 from playwright.sync_api import sync_playwright, expect
 from browser_phase04_faults import inject
@@ -39,10 +40,26 @@ def main():
         button = page.get_by_role("button", name="Evaluate transfer", exact=True)
         button.evaluate("element => { element.click(); element.click(); }")
         expect(page.locator(".verdict-banner")).to_be_visible(); assert len(submissions) == 1; checks.append("real same-tick duplicate submission prevention")
-        # The verdict explanation reads the policy (and the asset) as soon as the record renders. Wait for those requests to finish
-        # before the session is expired, or one of them can reach the server after the fault, sign the page out and detach the button.
-        page.wait_for_load_state("networkidle")
-        inject(state, "expire-session"); page.get_by_role("button", name="Refresh state").click(); expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible(); expect(page.get_by_text("Your session ended.", exact=False)).to_be_visible(); checks.append("real session expiry clears private workspace")
+        record_url = origin + "/api/v1" + urlsplit(page.url).path
+
+        def expire_on_refresh(route):
+            inject(state, "expire-session")
+            route.continue_()
+
+        # Expire after the click starts its request so a background read can sign out
+        # the workspace without racing the click. All responses come from the server.
+        page.route(record_url, expire_on_refresh, times=1)
+        with page.expect_response(lambda r: r.url.startswith(origin + "/api/v1/") and r.status == 401):
+            page.get_by_role("button", name="Refresh state", exact=True).click()
+        expect(page).to_have_url(origin + "/login")
+        expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
+        expect(page.get_by_text("Your session ended. Sign in again to continue.", exact=True)).to_be_visible()
+        expect(page.locator(".app-shell")).to_have_count(0)
+        expect(page.get_by_role("alert")).to_have_count(0)
+        assert any(cookie["name"] == "rs_session" for cookie in context.cookies(record_url))
+        denied = context.request.get(record_url)
+        assert denied.status == 401 and denied.json()["error"]["code"] == "AUTHENTICATION_REQUIRED"
+        checks.append("real session expiry clears private workspace and denies the expired cookie")
         login(); approved = submit(); inject(state, "audit-mac")
         page.goto(origin + "/audit"); page.get_by_role("button", name="Verify audit integrity", exact=True).click(); expect(page.get_by_text("FAILED", exact=True)).to_be_visible(); checks.append("tampered audit chain displays actual verification failure")
         page.goto(origin + f"/transfers/{approved['id']}"); page.get_by_role("button", name="Verified download", exact=True).click(); page.get_by_role("button", name="Download once", exact=True).click(); expect(page.get_by_role("alert")).to_be_visible(); assert "unprotected-negative-test-content" not in page.locator("main").inner_text(); checks.append("mandatory audit failure prevents release and safe UI error")
