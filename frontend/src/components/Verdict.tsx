@@ -13,12 +13,14 @@ import { CoverageBar } from "./CoverageBar";
 
 export const FIXED_PROFILE = "rs-fixed-sha256-v1";
 export const CDC_PROFILE = "rs-cdc-gear-v1";
+export const WINNOWING_PROFILE = "rs-winnowing-v1";
 export const CANARY_PROFILE = "rs-canary-v1";
 
 /** What a profile's units are called in the interface. */
 export const PROFILE_NAMES: Record<string, { name: string; unit: string }> = {
   [FIXED_PROFILE]: { name: "Fixed 1 KiB blocks", unit: "blocks" },
   [CDC_PROFILE]: { name: "Content-defined chunks", unit: "chunks" },
+  [WINNOWING_PROFILE]: { name: "Winnowing", unit: "distinct fingerprints" },
   [CANARY_PROFILE]: { name: "Canary tokens", unit: "tokens" },
 };
 
@@ -195,6 +197,10 @@ export function comparison(
     return "Exact matches block regardless of the thresholds.";
   if (reason === "RESCAN_LIMIT_EXCEEDED")
     return "The decoded size of this file exceeded the decoder's bound, so it is blocked whatever the thresholds are.";
+  if (reason === "WINNOWING_THRESHOLD_MET")
+    return "One protected version met both winnowing requirements in the upload or a decoded layer.";
+  if (scan.decision.outcome === "INDETERMINATE")
+    return "The evaluation could not complete. Release is unavailable.";
   if (!entries.length)
     return decodedEvidence(scan).length
       ? "No protected block or chunk of the file itself matched. The decision rests on content found inside base64."
@@ -215,6 +221,12 @@ export function comparison(
         : `Content-defined chunks: largest single-asset match ${content.toLocaleString()} bytes.`,
     );
   }
+  if (evaluated.includes(WINNOWING_PROFILE)) {
+    const covered = largestFor(entries, WINNOWING_PROFILE);
+    parts.push(
+      `Winnowing covered up to ${bytes(covered)} for one protected version in the upload. A block requires four distinct fingerprints and the configured byte threshold.`,
+    );
+  }
   return parts.join(" ");
 }
 
@@ -227,6 +239,8 @@ const RULES: Record<string, string> = {
     "Block threshold met: one protected asset matched at least the policy's minimum number of bytes in fixed blocks.",
   CDC_THRESHOLD_MET:
     "Content-defined threshold met: one protected asset matched at least the policy's minimum number of bytes in content-defined chunks. Fixed blocks did not reach their threshold.",
+  WINNOWING_THRESHOLD_MET:
+    "Winnowing threshold met. At least four distinct fingerprints for one protected version covered enough destination bytes.",
   RESCAN_LIMIT_EXCEEDED:
     "Decode limit exceeded: the base64 content of this file was larger than the decoder's bound, so it could not be fully checked and is blocked rather than allowed.",
   NO_QUALIFYING_MATCH:
@@ -315,6 +329,9 @@ export function VerdictExplanation({
                 {policy.cdc_threshold
                   ? ` · content-defined threshold ${policy.cdc_threshold.toLocaleString()} bytes`
                   : ""}{" "}
+                {policy.winnowing_threshold
+                  ? ` · winnowing threshold ${policy.winnowing_threshold.toLocaleString()} bytes`
+                  : ""}{" "}
                 · partial matching {policy.block_enabled ? "on" : "off"}
                 {active.data?.id !== scan.policy_id && " (no longer active)"}
               </>
@@ -374,7 +391,10 @@ export function VerdictExplanation({
                   </div>
                   <div className="why-match-numbers">
                     <span>
-                      <strong>{bytes(row.matched_bytes)}</strong> matched
+                      <strong>{bytes(row.matched_bytes)}</strong>{" "}
+                      {row.profile_id === WINNOWING_PROFILE
+                        ? "covered"
+                        : "matched"}
                     </span>
                     <span>
                       <strong>{row.matched_chunks}</strong> of {row.chunk_count}{" "}

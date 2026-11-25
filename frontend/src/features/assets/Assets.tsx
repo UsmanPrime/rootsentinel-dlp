@@ -35,14 +35,16 @@ export function Registration({
   close,
   done,
   asset,
+  backfill = false,
 }: {
   close: () => void;
   done: (v: VersionView) => void;
   asset?: AssetView;
+  backfill?: boolean;
 }) {
   const { auth } = useSession();
   const action = useAction();
-  const [source, setSource] = useState("protected");
+  const [source, setSource] = useState(backfill ? "local" : "protected");
   const [file, setFile] = useState<File>();
   const [invalid, setInvalid] = useState("");
   const [labelError, setLabelError] = useState("");
@@ -63,7 +65,7 @@ export function Registration({
       return;
     }
     const path = asset
-      ? `/assets/${asset.id}/versions?expected_version=${asset.current_version}`
+      ? `/assets/${asset.id}/${backfill ? "profiles" : "versions"}?expected_version=${asset.current_version}`
       : `/assets?label=${encodeURIComponent(label)}`;
     void action
       .run(() =>
@@ -80,7 +82,11 @@ export function Registration({
       .then((v) => {
         if (v) {
           toast(
-            asset ? `Version ${v.number} registered` : `Registered ${label}`,
+            backfill
+              ? `Version ${v.number} fingerprint backfill complete`
+              : asset
+                ? `Version ${v.number} registered`
+                : `Registered ${label}`,
           );
           done(v);
         }
@@ -89,14 +95,21 @@ export function Registration({
   return (
     <Dialog
       open
-      title={asset ? "Register immutable version" : "Register protected asset"}
+      title={
+        backfill
+          ? "Backfill detection fingerprints"
+          : asset
+            ? "Register immutable version"
+            : "Register protected asset"
+      }
       close={close}
       busy={action.busy}
     >
       <form className="form-stack" onSubmit={submit}>
         <p className="muted">
-          The server fingerprints the received bytes. Only descriptors are
-          retained in the registry. Use synthetic inputs in this demonstration.
+          {backfill
+            ? "Choose the original file for this version. The server checks its size and SHA-256 before adding missing fingerprints."
+            : "The server fingerprints the received bytes. Only descriptors are retained in the registry. Use synthetic inputs in this demonstration."}
         </p>
         {!asset && (
           <label>
@@ -117,20 +130,22 @@ export function Registration({
             {labelError}
           </p>
         )}
-        <label>
-          Registration input
-          <select value={source} onChange={(e) => setSource(e.target.value)}>
-            <option value="protected">Protected sample · 8 blocks</option>
-            <option value="source">
-              Source sample · 7 blocks, 4 content-defined chunks
-            </option>
-            <option value="odd">Uneven tree sample · 3 chunks</option>
-            <option value="local">Local synthetic file</option>
-          </select>
-        </label>
+        {!backfill && (
+          <label>
+            Registration input
+            <select value={source} onChange={(e) => setSource(e.target.value)}>
+              <option value="protected">Protected sample · 8 blocks</option>
+              <option value="source">
+                Source sample · 7 blocks, 4 content-defined chunks
+              </option>
+              <option value="odd">Uneven tree sample · 3 chunks</option>
+              <option value="local">Local synthetic file</option>
+            </select>
+          </label>
+        )}
         {source === "local" && (
           <label>
-            Synthetic file
+            {backfill ? "Original registered file" : "Synthetic file"}
             <input
               type="file"
               required
@@ -138,7 +153,7 @@ export function Registration({
             />
           </label>
         )}
-        {asset && (
+        {asset && !backfill && (
           <Notice>
             Creates version {asset.current_version + 1}. Earlier fingerprints
             remain unchanged. Pending approvals become stale when the registry
@@ -157,7 +172,11 @@ export function Registration({
             Cancel
           </button>
           <button className="button primary" disabled={action.busy}>
-            {action.busy ? "Fingerprinting…" : "Register fingerprints"}
+            {action.busy
+              ? "Fingerprinting…"
+              : backfill
+                ? "Backfill fingerprints"
+                : "Register fingerprints"}
           </button>
         </div>
       </form>
@@ -300,6 +319,7 @@ function AssetDetail({ id }: { id: string }) {
   const action = useAction();
   const [offset, setOffset] = useState(0);
   const [register, setRegister] = useState(false);
+  const [backfill, setBackfill] = useState(false);
   const [retiring, setRetiring] = useState(false);
   const toast = useToast();
   const asset = useGet<AssetView>(`/assets/${id}`);
@@ -410,18 +430,29 @@ function AssetDetail({ id }: { id: string }) {
                     <>
                       <strong>{p.chunk_count}</strong>{" "}
                       {PROFILE_NAMES[p.profile_id]?.unit ?? "chunks"} registered
+                      {p.chunk_count === 0 ? " · profile complete" : ""}
                     </>
                   ) : (
                     <span className="muted">
-                      Not fingerprinted. This version was registered before the
-                      profile existed and its bytes are not stored; register a
-                      new version to add it.
+                      Profile incomplete. Backfill requires the original
+                      registered file.
                     </span>
                   )}
                 </span>
               </li>
             ))}
           </ul>
+          {auth!.user.role === "ADMIN" &&
+            !asset.data?.retired &&
+            asset.data?.current_version === v.number &&
+            v.profiles?.some((p) => !p.fingerprinted) && (
+              <button
+                className="button secondary small"
+                onClick={() => setBackfill(true)}
+              >
+                Backfill fingerprints
+              </button>
+            )}
           <small className="muted break">
             Manifest profile {v.manifest.profile_id} · Version ID {v.id}
           </small>
@@ -441,6 +472,17 @@ function AssetDetail({ id }: { id: string }) {
           close={() => setRegister(false)}
           done={() => {
             setRegister(false);
+            refresh();
+          }}
+        />
+      )}
+      {backfill && asset.data && (
+        <Registration
+          asset={asset.data}
+          backfill
+          close={() => setBackfill(false)}
+          done={() => {
+            setBackfill(false);
             refresh();
           }}
         />

@@ -31,14 +31,15 @@ from . import feed
 from .feed_api import install_feed_routes
 from .visitors import LOG as VISITOR_LOG, VisitorService, visitor_user_ids
 from .policy import active_policy, change_policy, policy_view
-from .registry import asset_view, bound_lock_wait, is_lock_timeout, manifest_for, register, retire, version_fingerprint, version_view
-from .scans import get_scan, predecode, run_scan
+from .registry import (add_missing_profiles, asset_view, bound_lock_wait, is_lock_timeout, lock_state,
+                       manifest_for, register, retire, version_fingerprint, version_view)
+from .scans import get_scan, needs_winnowing, predecode, run_scan
 from .schemas import (
     AssetPage, AssetView, AuthView, ErrorView, IntegrityInput, IntegrityView, Label,
     LoginInput, PolicyInput, PolicyPage, PolicyView, ProfileView, ProofView, ScanPage, ScanSummary,
     ScanView, UserView, VersionView, VersionSummary,
 )
-from . import profiles
+from . import profiles, winnowing_eval
 from .settings import Settings
 from .transfers import Gateway
 from .gateway_api import install_routes
@@ -512,7 +513,7 @@ def create_app(settings: Settings | None = None):
         with db.transaction() as s:
             return AssetPage(items=[asset_view(a) for a in s.scalars(statement.order_by(Asset.created_at, Asset.id).offset(offset).limit(limit))], offset=offset, limit=limit)
 
-    async def intake(request, action, actor=None):
+    async def intake(request, action, actor=None, *, memory_only=False):
         if request.headers.get("content-type") != "application/octet-stream":
             raise DomainError("OCTET_STREAM_REQUIRED", 415)
         try:
@@ -521,8 +522,11 @@ def create_app(settings: Settings | None = None):
             raise DomainError("SCAN_CAPACITY", 503)
         try:
             try:
-                snapshot = await asyncio.wait_for(receive_snapshot(request.stream(), settings.paths.snapshots,
-                                                                         settings.visitor_upload_limit if actor is not None and actor.role == "VISITOR" else settings.max_upload_bytes), timeout=60)
+                upload_limit = settings.visitor_upload_limit if actor is not None and actor.role == "VISITOR" else settings.max_upload_bytes
+                stream = request.stream()
+                intake_task = (receive_snapshot(stream, settings.paths.snapshots, upload_limit, memory_only=True)
+                               if memory_only else receive_snapshot(stream, settings.paths.snapshots, upload_limit))
+                snapshot = await asyncio.wait_for(intake_task, timeout=60)
             except (ClientDisconnect, asyncio.TimeoutError):
                 raise DomainError("INCOMPLETE_UPLOAD", 400)
             length = request.headers.get("content-length")
@@ -551,6 +555,20 @@ def create_app(settings: Settings | None = None):
                 gateway.audit.append(s, "ASSET_REGISTERED", actor.id, result.asset_id, registry_revision=result.registry_revision)
                 return result
         return await intake(request, action)
+
+    @app.post("/api/v1/assets/{asset_id}/profiles", response_model=VersionView, openapi_extra=RAW_BODY)
+    async def backfill_asset_profiles(asset_id: UUID, request: Request, actor: Actor,
+                                      expected_version: Annotated[int, Query(ge=1)]):
+        actor.require("ADMIN")
+        def action(snapshot):
+            with db.transaction() as s:
+                revision = add_missing_profiles(s, actor, str(asset_id), snapshot.data, expected_version)
+                version_id = s.scalar(select(AssetVersion.id).where(
+                    AssetVersion.asset_id == str(asset_id), AssetVersion.number == expected_version))
+                if revision is not None:
+                    gateway.audit.append(s, "ASSET_PROFILE_ADDED", actor.id, str(asset_id), registry_revision=revision)
+                return version_view(s, str(asset_id), version_id)
+        return await intake(request, action, actor, memory_only=True)
 
     @app.get("/api/v1/assets/{asset_id}", response_model=AssetView)
     def asset(asset_id: UUID, actor: Actor):
@@ -631,13 +649,22 @@ def create_app(settings: Settings | None = None):
             try:
                 with db.transaction() as s:
                     if actor.role == "VISITOR":
-                        bound_lock_wait(s)
-                        visitors.consume_submission(s, actor, audited=False)  # a plain scan writes no audit event
-                    # The decode step is pure CPU on the upload. It runs before the registry lock is taken (run_scan takes it),
-                    # and after the visitor's cap check, so a refused visitor costs no decode.
-                    decoded = predecode(snapshot)
-                    bound_lock_wait(s)
-                    return run_scan(s, actor, filename, snapshot, decoded=decoded)
+                        visitors.check_submission_capacity(s, actor)
+                    prepare = needs_winnowing(s)
+                decoded = predecode(snapshot)
+                prepared = winnowing_eval.prepare(snapshot.data, decoded) if prepare else None
+                for attempt in range(2):
+                    try:
+                        with db.transaction() as s:
+                            bound_lock_wait(s)
+                            if actor.role == "VISITOR":
+                                lock_state(s)
+                                visitors.consume_submission(s, actor, audited=False)
+                            return run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared)
+                    except winnowing_eval.PreparationRequired:
+                        if attempt:
+                            raise DomainError("POLICY_UNAVAILABLE", 503) from None
+                        prepared = winnowing_eval.prepare(snapshot.data, decoded)
             except SQLAlchemyError as error:
                 if is_lock_timeout(error):
                     # The transaction rolled back: no scan, no audit event and no visitor submission were written.

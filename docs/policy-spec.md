@@ -190,3 +190,51 @@ enforced separately ([transfer specification](transfer-spec.md)). A database fai
 rolls back the evaluation; the API returns an explicit error, but cannot promise to
 persist that failure in an unavailable database. Authenticated audit integrity is
 specified in the [audit specification](audit-spec.md).
+
+## Winnowing policy and activation
+
+`rs-policy-v5` applies v4 rules first. A registered canary in the upload
+or decoded content retains precedence. If v4 would allow the submission,
+winnowing can block when partial matching is enabled. One protected
+version must share at least four distinct selected fingerprints and reach
+the configured destination coverage threshold, initially 2,048 bytes.
+The upload and each distinct decoded segment are checked independently.
+Each decode depth also combines disjoint runs. For a protected version,
+one interpretation of an encoded run is selected by covered bytes, then
+distinct fingerprints, then contributing runs, with discovery order
+resolving ties. Nested descendants of competing outer alignments stay
+separate when choosing that interpretation. Depth coverage uses the
+combined lengths of the chosen contributing runs. Identical bytes in
+separate disjoint runs can add destination coverage. A digest is counted
+once per protected version and evaluated layer or depth.
+
+A winnowing resource limit yields `INDETERMINATE` with `WINNOWING_LIMIT`
+when no existing rule has blocked. An incomplete registry yields
+`WINNOWING_BACKFILL_REQUIRED` under the same conditions. A gateway
+submission with either decision enters `ERROR` and cannot release.
+
+1. Apply migration `0009`. Inspect the latest version of each active
+   protected asset in Protected assets. Record the asset identifier and
+   version number for every incomplete profile.
+2. As an administrator, backfill each incomplete version with its original
+   file. The server verifies the version number, size and SHA-256 before
+   writing the immutable records and an audit event in one transaction.
+   If original bytes are unavailable, keep v4 active while the asset owner
+   resolves that version through the normal registry workflow.
+3. Create a policy version selecting `rs-policy-v5`. Review the existing
+   thresholds as well as the winnowing threshold. Activation requires all
+   current, nonretired versions to be complete. Startup and migration
+   leave activation to the administrator.
+4. To roll back, create another audited policy version selecting
+   `rs-policy-v4` with the intended thresholds. Resubmit pending transfers
+   for evaluation. Keep migration `0009` in place to retain policy and
+   scan history.
+
+Each version stores at most 32,768 distinct SHA-256 digests. The global
+limit of 500,000 also includes retired and superseded versions. Near the
+limit, budget roughly 200–300 MiB for PostgreSQL digest rows and their two
+indexes, depending on page fill and version distribution. This planning
+estimate excludes other tables, WAL and backups. Check actual
+`pg_total_relation_size` and available Neon storage before increasing the
+quota. A quota refusal rolls back the registry mutation. Retirement
+does not reclaim immutable fingerprint rows.

@@ -16,15 +16,17 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from . import detection
+from . import detection, winnowing, winnowing_match
 from .crypto import CHUNK_SIZE, PROFILE_ID, cdc, fingerprint_bytes
 from .crypto.models import SPEC_VERSION
 from .errors import Indeterminate
-from .models import Asset, AssetCdcChunk, AssetChunk, AssetVersion
+from .models import Asset, AssetCdcChunk, AssetChunk, AssetVersion, AssetWinnowingProfile
 from .schemas import DetectionView, ProfileEvidence, ProfileMatch, ProfileView, VersionProfile
+from .synthetic import visitor_scope as synthetic_scope
 
 FIXED_ID = PROFILE_ID
 CDC_ID = cdc.CDC_PROFILE_ID
+WINNOWING_ID = winnowing.PROFILE_ID
 CDC_LOOKUP_BATCH = 500
 
 
@@ -102,11 +104,6 @@ def _store_cdc(s, version_id, chunks):
     s.add_all([AssetCdcChunk(version_id=version_id, offset=c.offset, length=c.length, sha256=c.sha256) for c in chunks])
 
 
-def synthetic_scope(s):
-    """Visitor scans match the synthetic seed assets only. run_scan sets this flag on the session."""
-    return (Asset.synthetic.is_(True),) if s.info.get("synthetic_only") else ()
-
-
 def _match_cdc(s, chunks) -> ProfileEvidence:
     """Look up the upload's chunk hashes. Per version, the matched bytes are the union of the matched upload
     chunks' byte intervals, so a protected chunk that repeats in the registry never counts twice."""
@@ -154,14 +151,30 @@ CDC = register_profile(Profile(
         "gear_table_sha256": cdc.gear_table_sha256(), "chunk_hash": "SHA-256"}),
     fingerprint=cdc.cdc_chunks, store=_store_cdc, match=_match_cdc))
 
+WINNOWING = register_profile(Profile(
+    id=WINNOWING_ID, version=1,
+    summary="Rightmost minima over windows of raw byte k-grams, with SHA-256 lookup keys.",
+    parameters=MappingProxyType({
+        "normalization": "identity", "k": winnowing.GRAM, "stride": 1, "window": winnowing.WINDOW,
+        "rank_base": winnowing.BASE, "rank_modulus": "2^64", "byte_shift": 1,
+        "tie_break": "rightmost", "lookup_hash": "SHA-256",
+        "guarantee_bytes": winnowing.GRAM + winnowing.WINDOW - 1,
+    }),
+    fingerprint=winnowing.fingerprint,
+    store=lambda s, version_id, fp: winnowing_match.store(s, version_id, fp.spans),
+    match=winnowing_match.match))
+
 
 # ---------------------------------------------------------------------------------------------- used by the services
-def store_additional(s, version_id: str, data: bytes) -> None:
+def store_additional(s, version_id: str, data: bytes, prepared, *, missing=None) -> None:
     """Fingerprint a new asset version with every registered profile other than the fixed one, whose rows the
     registry writes itself together with the version row."""
     for profile in registered():
-        if profile.id != FIXED_ID:
-            profile.store(s, version_id, profile.fingerprint(data))
+        if profile.id != FIXED_ID and (missing is None or profile.id in missing):
+            if profile.id == WINNOWING_ID:
+                winnowing_match.store(s, version_id, prepared)
+            else:
+                profile.store(s, version_id, profile.fingerprint(data))
 
 
 def extend(s, data: bytes, view: DetectionView, profile_ids) -> DetectionView:
@@ -182,6 +195,9 @@ def version_profiles(s, versions) -> dict[str, list[VersionProfile]]:
     identifiers = [v.id for v in versions]
     counts = dict(s.execute(select(AssetCdcChunk.version_id, func.count()).where(
         AssetCdcChunk.version_id.in_(identifiers)).group_by(AssetCdcChunk.version_id)).all()) if identifiers else {}
+    winnowed = dict(s.execute(select(AssetWinnowingProfile.version_id, AssetWinnowingProfile.digest_count)
+                             .where(AssetWinnowingProfile.version_id.in_(identifiers))).all()) if identifiers else {}
     return {v.id: [VersionProfile(profile_id=FIXED_ID, fingerprinted=True, chunk_count=v.chunk_count),
-                   VersionProfile(profile_id=CDC_ID, fingerprinted=v.id in counts, chunk_count=counts.get(v.id, 0))]
+                   VersionProfile(profile_id=CDC_ID, fingerprinted=v.id in counts, chunk_count=counts.get(v.id, 0)),
+                   VersionProfile(profile_id=WINNOWING_ID, fingerprinted=v.id in winnowed, chunk_count=winnowed.get(v.id, 0))]
             for v in versions}

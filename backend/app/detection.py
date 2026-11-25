@@ -7,6 +7,7 @@ from .crypto import PROFILE_ID, Fingerprint
 from .errors import Indeterminate
 from .models import Asset, AssetChunk, AssetVersion
 from .schemas import DetectionView, MatchView
+from .synthetic import visitor_scope
 
 MAX_MATCHED_VERSIONS = 1000
 MAX_REFERENCES = 100000
@@ -19,8 +20,7 @@ def detect(s, fingerprint: Fingerprint, revision: int) -> DetectionView:
         raise Indeterminate("UNSUPPORTED_PROFILE")
     active = (Asset.retired.is_(False), Asset.current_version == AssetVersion.number,
               AssetVersion.profile_id == m.profile_id,
-              # A visitor's scan (run_scan sets the flag) is matched against the synthetic seed assets only.
-              *((Asset.synthetic.is_(True),) if s.info.get("synthetic_only") else ()))
+              *visitor_scope(s))
     exact = s.execute(select(AssetVersion.id, AssetVersion.asset_id).join(Asset).where(
         *active, AssetVersion.file_size == m.file_size, AssetVersion.file_sha256 == m.file_sha256
     ).order_by(AssetVersion.id).limit(MAX_MATCHED_VERSIONS + 1)).all()

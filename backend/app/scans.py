@@ -1,16 +1,17 @@
 """Persist a complete evaluation atomically; failures cannot persist ALLOW."""
 from sqlalchemy import select
 
-from . import canaries, profiles
+from . import canaries, profiles, winnowing_eval
 from .canaries import CANARY_ID
 from .crypto import fingerprint_bytes
 from .detection import detect
-from .errors import DomainError
-from .models import MatchEvidence, PolicyDecision, ScanEvaluation
-from .policy import DETECTORS, RULE_SET_V4, active_policy, evaluate, policy_view, profiles_for
-from .rescan_eval import Decoded, decode_upload, rescan_upload
+from .errors import DomainError, Indeterminate
+from .models import MatchEvidence, PolicyDecision, PolicyVersion, RegistryState, ScanEvaluation
+from .policy import DETECTORS, RULE_SET_V4, RULE_SET_V5, active_policy, evaluate, policy_view, profiles_for
+from .rescan_eval import MAX_DECODED_ENTRIES, Decoded, decode_upload, rescan_upload
 from .registry import lock_state
 from .schemas import DecisionView, DetectionView, MatchView, ProfileEvidence, ScanView
+from .synthetic import require_consistent_seeds
 
 
 def predecode(snapshot) -> Decoded:
@@ -20,25 +21,60 @@ def predecode(snapshot) -> Decoded:
     return decode_upload(snapshot.data)
 
 
-def run_scan(s, principal, filename, snapshot, decoded: Decoded | None = None):
+def needs_winnowing(s):
+    return s.scalar(select(PolicyVersion.rule_set).join(RegistryState, RegistryState.policy_id == PolicyVersion.id)
+                    .where(RegistryState.id == 1)) == RULE_SET_V5
+
+
+def _shown_decoded(legacy, winnowed, omitted):
+    # Keep the highest-precedence decoded evidence visible when winnowing adds many entries.
+    canary = [entry for entry in legacy if entry.profile_id == CANARY_ID]
+    combined = [*canary, *winnowed, *(entry for entry in legacy if entry.profile_id != CANARY_ID)]
+    shown = [
+        entry.model_copy(update={"encoding": entry.encoding.model_copy(update={"omitted_after": 0})})
+        if entry.encoding.omitted_after else entry
+        for entry in combined[:MAX_DECODED_ENTRIES]
+    ]
+    omitted += len(combined) - len(shown)
+    if omitted and shown:
+        encoding = shown[-1].encoding.model_copy(update={"omitted_after": omitted})
+        shown[-1] = shown[-1].model_copy(update={"encoding": encoding})
+    return shown
+
+
+def run_scan(s, principal, filename, snapshot, decoded: Decoded | None = None, *, winnowing=None):
     principal.require("ADMIN", "ANALYST", "EMPLOYEE", "VISITOR")
     if principal.role == "VISITOR":
         s.info["synthetic_only"] = True
     fp = fingerprint_bytes(snapshot.data)
     state = lock_state(s)
     policy = active_policy(s, state)
+    if principal.role == "VISITOR":
+        require_consistent_seeds(s)
+    if policy.rule_set == RULE_SET_V5 and winnowing is None:
+        raise winnowing_eval.PreparationRequired
     # The policy's rule set names the profiles to evaluate. rs-policy-v1 evaluates the fixed profile only.
     detection = detect(s, fp, state.revision)
-    detection = profiles.extend(s, snapshot.data, detection, profiles_for(policy.rule_set))
+    profile_ids = profiles_for(policy.rule_set)
+    detection = profiles.extend(s, snapshot.data, detection, (p for p in profile_ids if p != profiles.WINNOWING_ID)
+                                if policy.rule_set == RULE_SET_V5 else profile_ids)
     # Detectors that read the upload alone (rs-policy-v3: canary tokens). Their evidence is stored with the scan.
     if CANARY_ID in DETECTORS.get(policy.rule_set, ()):
         detection = canaries.extend(s, snapshot.data, detection)
-    if policy.rule_set == RULE_SET_V4:
+    if policy.rule_set in (RULE_SET_V4, RULE_SET_V5):
         # rs-policy-v4 also judges what is encoded inside the upload. The decoded evidence is added after the decision
         # (the rules read the upload's own evidence by profile id) and is stored with the scan like the rest.
         rescan = rescan_upload(s, snapshot.data, state.revision, decoded=decoded)
-        decision = evaluate(detection, policy_view(policy), rescan=rescan)
-        detection = detection.model_copy(update={"profiles": [*detection.profiles, *rescan.evidence]})
+        winnowed, error = [], None
+        if policy.rule_set == RULE_SET_V5 and not rescan.limit_exceeded:
+            try:
+                winnowed = winnowing_eval.evaluate_layers(s, winnowing)
+            except Indeterminate as exc:
+                error = exc.code
+        decision = evaluate(detection, policy_view(policy), rescan=rescan, winnowed=winnowed, winnowing_error=error)
+        evidence = ([*winnowed[:1], *_shown_decoded(rescan.evidence, winnowed[1:], rescan.omitted)]
+                    if policy.rule_set == RULE_SET_V5 else rescan.evidence)
+        detection = detection.model_copy(update={"profiles": [*detection.profiles, *evidence]})
     else:
         decision = evaluate(detection, policy_view(policy))
     additional = [e.model_dump(mode="json") for e in detection.profiles

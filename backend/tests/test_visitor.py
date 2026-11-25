@@ -310,6 +310,7 @@ def test_sign_out_revokes_the_session_and_is_audited(env):
 # ------------------------------------------------------------------------------------------------ allowlist
 PUBLIC_ROUTES = {("GET", "/health"), ("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/visitor")}
 DENIED_TO_VISITORS = {
+    ("POST", "/api/v1/assets/{asset_id}/profiles"),
     ("GET", "/api/v1/assets"), ("POST", "/api/v1/assets"), ("POST", "/api/v1/assets/{asset_id}/versions"),
     ("GET", "/api/v1/assets/{asset_id}"), ("GET", "/api/v1/assets/{asset_id}/versions"),
     ("GET", "/api/v1/assets/{asset_id}/versions/{version_id}"), ("POST", "/api/v1/assets/{asset_id}/retire"),
