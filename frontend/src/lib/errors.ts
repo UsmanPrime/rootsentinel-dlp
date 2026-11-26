@@ -16,6 +16,12 @@ const messages: Record<string, string> = {
   TRANSFER_EXPIRED: "The release window expired. Submit a new transfer.",
   TRANSFER_NOT_ALLOWED:
     "This transfer cannot be released. Its current state is enforced by the server.",
+  RECEIPT_UNAVAILABLE: "Transfer receipts are unavailable on this server.",
+  RECEIPT_NOT_RECORDED: "There is no recorded outcome available for download.",
+  RECEIPT_EVIDENCE_INVALID:
+    "The recorded transfer evidence could not be verified.",
+  RECEIPT_CAPACITY: "Another receipt is being checked. Try again shortly.",
+  RECEIPT_TOO_LARGE: "Choose a receipt up to 4 KiB.",
   IDEMPOTENCY_CONFLICT:
     "This retry key belongs to different bytes. Start a new submission.",
   DUPLICATE_ASSET_LABEL:

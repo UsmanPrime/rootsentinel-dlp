@@ -13,6 +13,45 @@ or policy rules. The Phase 01 profile, hashes, Merkle rules and APIs are unchang
 `ScanView.release_authorized` remains false: a scan alone is never a release credential.
 Only `POST /api/v1/transfers/{id}/release` produces transfer payload bytes.
 
+## Transfer receipts
+
+Account users can download an HMAC-SHA-256 receipt for a committed allow or block
+decision, completed server send, or delivery-unknown outcome. An employee can use
+receipts for their own transfers. Analysts and administrators can use receipts for
+account transfers. Visitor sessions and visitor transfers are excluded.
+
+Version 1 authenticates the key ID, transfer ID, content SHA-256 and size, recorded
+outcome and UTC timestamp, scan ID, policy-version ID, registry revision, and the audit
+stream, decision and outcome references. The MAC covers the ASCII bytes of the
+`payload` object with sorted keys, compact separators and JSON escaping. Its input is
+`RootSentinelTransferReceipt` followed by bytes `00 01`, the four-byte big-endian
+payload length, and the canonical payload. The outer `mac` is 64 lowercase hex digits.
+The API rechecks the committed audit evidence before authenticating a new receipt or
+accepting a submitted receipt as valid.
+
+A receipt authenticates a record to the service using a shared secret. It provides
+no release authorization, non-repudiation, or confirmation of recipient storage.
+`STREAM_FINISHED` records completion of the server send. Existing decision receipts
+remain verifiable after the transfer advances. Verification requires the recorded
+audit evidence and the receipt's key to remain available.
+
+### Receipt key operations
+
+1. From `backend`, run `python -m app.audit_keys init-receipts <absolute-private-path>`
+   with the project environment. Use a fresh path outside the source and runtime
+   directories. The command prints the key ID. Keep file access limited to the operator
+   and service account, with mode `0600` on POSIX or a private ACL on Windows.
+2. Set `ROOTSENTINEL_RECEIPT_KEY_FILE` to that file and restart the worker. For the
+   hosted container, the owner can upload it as the optional platform secret file
+   `receipt-keys.json`. The entrypoint installs it with service ownership and private
+   permissions. A missing or invalid keyring disables the receipt endpoints.
+3. Back up the complete keyring in restricted, encrypted storage before rotation.
+   Run `python -m app.audit_keys rotate-receipts <same-path>` on the operator's private
+   copy. Install the updated file and restart the worker. New receipts use the new
+   active key. Back up the updated ring and retain earlier keys for the full receipt
+   verification period. Deleting an old key removes the ability to verify receipts
+   authenticated by it. Plan retention before reaching the 32-key limit.
+
 The authenticated origin, operator-owned runtime, backend process and host OS are
 trusted. Browser parameters, filenames, requests, uploaded bytes and old UI state
 are untrusted. Registry and policy mutations serialize with release acquisition

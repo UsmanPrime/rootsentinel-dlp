@@ -23,6 +23,8 @@ KEY_SOURCE="${ROOTSENTINEL_AUDIT_KEY_SOURCE:-/etc/secrets/audit-keys.json}"
 SIGNING_SOURCE="${ROOTSENTINEL_TRANSPARENCY_KEY_SOURCE:-/etc/secrets/transparency-key.json}"
 ACCOUNTS_SOURCE="${ROOTSENTINEL_ACCOUNTS_SOURCE:-/etc/secrets/accounts.json}"
 ACCOUNTS_DEST="$BASE/secrets/accounts.json"
+RECEIPT_SOURCE=/etc/secrets/receipt-keys.json
+RECEIPT_DEST="$BASE/secrets/receipt-keys.json"
 # The unprivileged account's home, identical to the passwd entry created in the Dockerfile. It does not exist.
 # Everything that runs as uid 10001 gets it explicitly: the root phase leaves HOME=/root in the environment, and
 # libpq (psycopg) looks for an optional client certificate under $HOME/.postgresql/. EACCES on /root/.postgresql is
@@ -47,6 +49,15 @@ else
   install -m 600 "$SIGNING_SOURCE" "$ROOTSENTINEL_TRANSPARENCY_KEY_FILE"
   [ ! -f "$ACCOUNTS_SOURCE" ] || install -m 600 "$ACCOUNTS_SOURCE" "$ACCOUNTS_DEST"
   run() { env HOME="$SERVER_HOME" "$@"; }
+fi
+
+if [ -z "${ROOTSENTINEL_RECEIPT_KEY_FILE:-}" ] && [ -f "$RECEIPT_SOURCE" ]; then
+  if [ "$(id -u)" = "0" ]; then
+    install -o 10001 -g 10001 -m 600 "$RECEIPT_SOURCE" "$RECEIPT_DEST"
+  else
+    install -m 600 "$RECEIPT_SOURCE" "$RECEIPT_DEST"
+  fi
+  export ROOTSENTINEL_RECEIPT_KEY_FILE="$RECEIPT_DEST"
 fi
 
 run python -m alembic -c alembic.ini upgrade head
