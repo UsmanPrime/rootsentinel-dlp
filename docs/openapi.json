@@ -1495,6 +1495,122 @@
         "title": "ProofView",
         "type": "object"
       },
+      "ReceiptPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "audit_stream_id": {
+            "title": "Audit Stream Id",
+            "type": "string"
+          },
+          "decision_event_id": {
+            "title": "Decision Event Id",
+            "type": "string"
+          },
+          "decision_sequence": {
+            "maximum": 20000.0,
+            "minimum": 1.0,
+            "title": "Decision Sequence",
+            "type": "integer"
+          },
+          "file_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "File Sha256",
+            "type": "string"
+          },
+          "file_size": {
+            "maximum": 10485760.0,
+            "minimum": 0.0,
+            "title": "File Size",
+            "type": "integer"
+          },
+          "key_id": {
+            "pattern": "^r-[0-9a-f]{32}$",
+            "title": "Key Id",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "DECISION_ALLOWED",
+              "DECISION_BLOCKED",
+              "STREAM_FINISHED",
+              "DELIVERY_UNKNOWN"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "outcome_event_id": {
+            "title": "Outcome Event Id",
+            "type": "string"
+          },
+          "outcome_sequence": {
+            "maximum": 20000.0,
+            "minimum": 1.0,
+            "title": "Outcome Sequence",
+            "type": "integer"
+          },
+          "policy_version_id": {
+            "title": "Policy Version Id",
+            "type": "string"
+          },
+          "registry_revision": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Registry Revision",
+            "type": "integer"
+          },
+          "scan_id": {
+            "title": "Scan Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "transfer_id": {
+            "title": "Transfer Id",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 1.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "key_id",
+          "transfer_id",
+          "file_sha256",
+          "file_size",
+          "outcome",
+          "timestamp",
+          "scan_id",
+          "policy_version_id",
+          "registry_revision",
+          "audit_stream_id",
+          "decision_event_id",
+          "decision_sequence",
+          "outcome_event_id",
+          "outcome_sequence"
+        ],
+        "title": "ReceiptPayload",
+        "type": "object"
+      },
+      "ReceiptVerification": {
+        "additionalProperties": false,
+        "properties": {
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid"
+        ],
+        "title": "ReceiptVerification",
+        "type": "object"
+      },
       "ScanPage": {
         "additionalProperties": false,
         "properties": {
@@ -1636,6 +1752,25 @@
           "limit"
         ],
         "title": "TransferPage",
+        "type": "object"
+      },
+      "TransferReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "mac": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Mac",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ReceiptPayload"
+          }
+        },
+        "required": [
+          "payload",
+          "mac"
+        ],
+        "title": "TransferReceipt",
         "type": "object"
       },
       "TransferSummary": {
@@ -8366,6 +8501,320 @@
           }
         ],
         "summary": "Detail"
+      }
+    },
+    "/api/v1/transfers/{identifier}/receipt": {
+      "get": {
+        "operationId": "download_receipt_api_v1_transfers__identifier__receipt_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "identifier",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Identifier",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Download Receipt"
+      }
+    },
+    "/api/v1/transfers/{identifier}/receipt/verify": {
+      "post": {
+        "operationId": "verify_receipt_api_v1_transfers__identifier__receipt_verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "identifier",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Identifier",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferReceipt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptVerification"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Verify Receipt"
       }
     },
     "/api/v1/transfers/{identifier}/release": {

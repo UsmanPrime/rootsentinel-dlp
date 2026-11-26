@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Literal
-from pydantic import Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
+from .audit import EventPayload, MAX_EVENTS
 from .schemas import Schema, ScanView
 
 
@@ -35,6 +36,47 @@ class TransferPage(Schema):
     items: list[TransferSummary]
     offset: int
     limit: int
+
+
+class ReceiptPayload(Schema):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    version: int = Field(ge=1, le=1)
+    key_id: str = Field(pattern=r"^r-[0-9a-f]{32}$")
+    transfer_id: str
+    file_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    file_size: int = Field(ge=0, le=10485760)
+    outcome: Literal["DECISION_ALLOWED", "DECISION_BLOCKED", "STREAM_FINISHED", "DELIVERY_UNKNOWN"]
+    timestamp: str
+    scan_id: str
+    policy_version_id: str
+    registry_revision: int = Field(ge=0, le=2147483647)
+    audit_stream_id: str
+    decision_event_id: str
+    decision_sequence: int = Field(ge=1, le=MAX_EVENTS)
+    outcome_event_id: str
+    outcome_sequence: int = Field(ge=1, le=MAX_EVENTS)
+
+    @field_validator("transfer_id", "scan_id", "policy_version_id", "audit_stream_id", "decision_event_id", "outcome_event_id")
+    @classmethod
+    def identifier(cls, value):
+        return EventPayload.identifier(value)
+
+    @field_validator("timestamp")
+    @classmethod
+    def timestamp_valid(cls, value):
+        return EventPayload.timestamp_valid(value)
+
+
+class TransferReceipt(Schema):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    payload: ReceiptPayload
+    mac: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ReceiptVerification(Schema):
+    valid: bool
 
 
 class IncidentPatch(Schema):

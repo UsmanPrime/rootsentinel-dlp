@@ -284,6 +284,28 @@ export type ProofView = {
   "tree_size": number;
 };
 
+export type ReceiptPayload = {
+  "audit_stream_id": string;
+  "decision_event_id": string;
+  "decision_sequence": number;
+  "file_sha256": string;
+  "file_size": number;
+  "key_id": string;
+  "outcome": "DECISION_ALLOWED" | "DECISION_BLOCKED" | "STREAM_FINISHED" | "DELIVERY_UNKNOWN";
+  "outcome_event_id": string;
+  "outcome_sequence": number;
+  "policy_version_id": string;
+  "registry_revision": number;
+  "scan_id": string;
+  "timestamp": string;
+  "transfer_id": string;
+  "version": number;
+};
+
+export type ReceiptVerification = {
+  "valid": boolean;
+};
+
 export type ScanPage = {
   "items": Array<ScanSummary>;
   "limit": number;
@@ -314,6 +336,11 @@ export type TransferPage = {
   "items": Array<TransferSummary>;
   "limit": number;
   "offset": number;
+};
+
+export type TransferReceipt = {
+  "mac": string;
+  "payload": ReceiptPayload;
 };
 
 export type TransferSummary = {

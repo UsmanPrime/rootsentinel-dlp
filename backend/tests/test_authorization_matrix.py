@@ -21,6 +21,7 @@ ACCOUNT = {"EMPLOYEE": "employee", "ANALYST": "analyst", "ADMIN": "admin"}
 ANY, PRIVILEGED, ADMIN_ONLY, OWNER, PUBLIC, VISITOR_ONLY = "any", "privileged", "admin", "owner", "public", "visitor"
 ALLOWED = {ANY: set(ROLES), PRIVILEGED: {"ANALYST", "ADMIN"}, ADMIN_ONLY: {"ADMIN"}, OWNER: {"EMPLOYEE"}, PUBLIC: set(ROLES),
            VISITOR_ONLY: set()}
+RECEIPT = "account transfer receipt"
 
 # The access rule of every operation. OWNER: only the account that created the transfer (here the EMPLOYEE); other
 # roles get 404, admins included, because release has no administrative bypass.
@@ -52,6 +53,8 @@ ACCESS = {
     ("post", "/api/v1/transfers/fixtures"): ANY,
     ("get", "/api/v1/transfers"): ANY,
     ("get", "/api/v1/transfers/{identifier}"): ANY,
+    ("get", "/api/v1/transfers/{identifier}/receipt"): RECEIPT,
+    ("post", "/api/v1/transfers/{identifier}/receipt/verify"): RECEIPT,
     ("post", "/api/v1/transfers/{identifier}/release"): OWNER,
     ("get", "/api/v1/incidents"): PRIVILEGED,
     ("get", "/api/v1/incidents/{identifier}"): PRIVILEGED,
@@ -210,6 +213,8 @@ def test_authorization_matrix(world, method, path):
         if (method, path) == ("post", "/api/v1/auth/login"):
             # Sign-in is public; the deliberately wrong password proves the credential check, not authorization.
             assert response.status_code == 401 and code == "INVALID_CREDENTIALS", (role, response.status_code, code)
+        elif rule == RECEIPT:
+            assert response.status_code == 503 and code == "RECEIPT_UNAVAILABLE", (role, path, code)
         elif role in ALLOWED[rule]:
             assert response.status_code not in {401, 403} and response.status_code < 500, (role, method, path, response.status_code, code)
             if rule == OWNER:

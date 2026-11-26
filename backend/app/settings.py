@@ -81,6 +81,7 @@ class Settings:
     commit: str = "unknown"
     # The Ed25519 key file that signs audit tree heads. A separate secret from the HMAC keyring above.
     transparency_key_file: Path | None = None
+    receipt_key_file: Path | None = None
     # Visitor mode (Chunk V). Off unless explicitly enabled. Every cap has a hard upper bound checked below.
     visitor_mode_enabled: bool = False
     visitor_entries_per_ip_hour: int = 6
@@ -163,6 +164,7 @@ class Settings:
             os.environ.get("ROOTSENTINEL_SECURE_COOKIES", "true") != "false",
             session_seconds=_integer("ROOTSENTINEL_SESSION_SECONDS", 3600),
             audit_key_file=Path(os.environ["ROOTSENTINEL_AUDIT_KEY_FILE"]) if os.environ.get("ROOTSENTINEL_AUDIT_KEY_FILE") else None,
+            receipt_key_file=Path(os.environ["ROOTSENTINEL_RECEIPT_KEY_FILE"]) if os.environ.get("ROOTSENTINEL_RECEIPT_KEY_FILE") else None,
             checkpoint_root=Path(os.environ["ROOTSENTINEL_CHECKPOINT_ROOT"]) if os.environ.get("ROOTSENTINEL_CHECKPOINT_ROOT") else None,
             retention_seconds=_integer("ROOTSENTINEL_RETENTION_SECONDS", 900),
             extra_hosts=tuple(h.strip() for h in os.environ.get("ROOTSENTINEL_EXTRA_HOSTS", "").split(",") if h.strip()),

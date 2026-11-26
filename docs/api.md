@@ -134,6 +134,16 @@ transfer ends in `ERROR` like any failed evaluation, and the response is the sam
 A prior terminal EXPIRED record returns 409 on subsequent release attempts. See generated
 [OpenAPI](openapi.json) for precise schemas and [transfer contract](transfer-spec.md).
 
+`GET /api/v1/transfers/{id}/receipt` downloads a versioned JSON receipt for the
+current supported recorded outcome. `POST /api/v1/transfers/{id}/receipt/verify`
+accepts the receipt JSON as its body with `Content-Type: application/json` and the
+session CSRF header. Requests are limited to 4 KiB. Verification returns
+`{"valid": true}` or `{"valid": false}`. Malformed bodies return `422`, oversized
+bodies return `413`, an outcome pending issuance returns `409`, and unavailable keys
+or unverified audit evidence return `503`. Employee access is owner-only. Analysts
+and administrators can access account transfers. Visitor sessions and visitor records
+are excluded. See the [receipt format and key procedure](transfer-spec.md#transfer-receipts).
+
 ## Phase 04 presentation APIs
 
 - `GET /api/v1/overview`: authenticated exact aggregates; EMPLOYEE sees own

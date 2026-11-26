@@ -9,9 +9,10 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { fixture, request } from "../../api";
+import { api, fixture, request } from "../../api";
 import type {
   PolicyView,
+  ReceiptVerification,
   TransferPage,
   TransferView,
 } from "../../lib/contracts";
@@ -54,6 +55,106 @@ export async function verifyDownload(
   if (data.byteLength !== size || digest !== expected)
     throw new Error("Browser byte verification failed");
   return digest;
+}
+
+const receiptStates = new Set([
+  "ALLOWED",
+  "BLOCKED",
+  "STREAM_FINISHED",
+  "DELIVERY_UNKNOWN",
+]);
+
+export function ReceiptActions({
+  id,
+  state,
+  csrf,
+}: {
+  id: string;
+  state: string;
+  csrf: string;
+}) {
+  const action = useAction();
+  const [file, setFile] = useState<File | null>(null);
+  const [valid, setValid] = useState<boolean | null>(null);
+  const path = `/transfers/${id}/receipt`;
+  const oversized = file !== null && file.size > 4096;
+
+  function downloadReceipt() {
+    return action.run(async () => {
+      const response = await request(path);
+      saveBlob(await response.blob(), `rootsentinel-receipt-${id}.json`);
+    });
+  }
+
+  function verifyReceipt() {
+    if (!file || oversized) return;
+    setValid(null);
+    return action.run(async () => {
+      const result = await api<ReceiptVerification>(
+        `${path}/verify`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: file,
+        },
+        csrf,
+      );
+      setValid(result.valid);
+    });
+  }
+
+  return (
+    <Panel title="Transfer receipt">
+      <p className="tiny muted">
+        A receipt authenticates a recorded outcome. File release requires its
+        own authorization.
+      </p>
+      {receiptStates.has(state) && (
+        <button
+          className="button secondary"
+          disabled={action.busy}
+          onClick={() => void downloadReceipt()}
+        >
+          <Download size={15} /> Download receipt
+        </button>
+      )}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void verifyReceipt();
+        }}
+      >
+        <label>
+          Receipt JSON file
+          <input
+            type="file"
+            accept=".json,application/json"
+            disabled={action.busy}
+            onChange={(event) => {
+              setFile(event.target.files?.[0] ?? null);
+              setValid(null);
+              action.clear();
+            }}
+          />
+        </label>
+        <button
+          className="button secondary"
+          disabled={action.busy || !file || oversized}
+        >
+          Verify receipt
+        </button>
+      </form>
+      {oversized && <Notice tone="error">Choose a receipt up to 4 KiB.</Notice>}
+      {valid !== null && (
+        <Notice tone={valid ? "success" : "error"}>
+          {valid
+            ? "Receipt verified against this transfer’s recorded outcome."
+            : "Receipt verification failed for this transfer."}
+        </Notice>
+      )}
+      <Failure error={action.error} />
+    </Panel>
+  );
 }
 
 export default function Gateway() {
@@ -599,6 +700,14 @@ function TransferDetail({ id }: { id: string }) {
               )}
             </Panel>
             <div className="side-stack">
+              {auth && auth.user.role !== "VISITOR" && (
+                <ReceiptActions
+                  key={id}
+                  id={id}
+                  state={data.state}
+                  csrf={auth.csrf_token}
+                />
+              )}
               <Panel title="Release conditions">
                 <dl className="metadata">
                   <dt>Created</dt>
