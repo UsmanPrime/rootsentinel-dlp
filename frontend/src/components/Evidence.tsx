@@ -5,6 +5,7 @@ import { Hash, Status } from "./ui";
 import { CoverageBar } from "./CoverageBar";
 import {
   CDC_PROFILE,
+  WINNOWING_PROFILE,
   canaryMatches,
   coverageShare,
   decodedEvidence,
@@ -23,6 +24,9 @@ export function Evidence({ scan }: { scan: ScanView }) {
   // Present only when the policy that judged this scan evaluated the content-defined profile.
   const content = profileEvidence(scan).find(
     (profile) => profile.profile_id === CDC_PROFILE,
+  );
+  const winnowing = profileEvidence(scan).find(
+    (profile) => profile.profile_id === WINNOWING_PROFILE,
   );
   return (
     <div className="evidence">
@@ -98,6 +102,19 @@ export function Evidence({ scan }: { scan: ScanView }) {
                         : `Protected reference ${short(match.asset_id)}.`}{" "}
                   </span>
                 ))}
+                {entry.profile_id === WINNOWING_PROFILE &&
+                  entry.matches.slice(0, 3).map((match) => (
+                    <span className="tiny muted" key={match.version_id}>
+                      {match.distinct_fingerprints} distinct fingerprints
+                      {match.intervals.length
+                        ? ` at decoded byte ranges ${match.intervals
+                            .slice(0, 8)
+                            .map(([begin, end]) => `[${begin}, ${end})`)
+                            .join(", ")}`
+                        : ""}
+                      .{" "}
+                    </span>
+                  ))}
               </li>
             ))}
           </ul>
@@ -224,6 +241,51 @@ export function Evidence({ scan }: { scan: ScanView }) {
                   .join(", ")}
                 . Display bounded to 20 runs. Shared chunks do not establish
                 unique ownership.
+              </p>
+            </details>
+          ))}
+        </>
+      )}
+      {winnowing && (
+        <>
+          <h3>
+            Winnowing matches{" "}
+            <span className="count">{winnowing.matches.length}</span>
+          </h3>
+          <p className="tiny muted">
+            Coverage measures destination bytes covered by selected matching
+            fingerprints. Byte ranges include the start and exclude the end.
+          </p>
+          {!winnowing.matches.length && (
+            <p className="muted">
+              No selected fingerprint matched the registry.
+            </p>
+          )}
+          {winnowing.matches.slice(0, 20).map((match) => (
+            <details className="match" key={match.version_id}>
+              <summary>
+                <span>
+                  {bytes(match.matched_bytes)} covered ·{" "}
+                  {match.distinct_fingerprints} distinct fingerprints
+                </span>
+              </summary>
+              <p>
+                {privileged ? (
+                  <Link to={`/assets/${match.asset_id}`}>
+                    Protected asset {short(match.asset_id)}
+                  </Link>
+                ) : (
+                  <>Protected reference {short(match.asset_id)}</>
+                )}{" "}
+                · version <code>{short(match.version_id)}</code>
+              </p>
+              <CoverageBar share={coverageShare(match)} />
+              <p className="tiny muted">
+                Covered byte ranges{" "}
+                {match.intervals
+                  .slice(0, 20)
+                  .map(([begin, end]) => `[${begin}, ${end})`)
+                  .join(", ")}
               </p>
             </details>
           ))}

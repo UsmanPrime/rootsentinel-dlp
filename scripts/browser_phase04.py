@@ -169,7 +169,11 @@ def main():
             # Detection profiles: the fixed profile misses a shifted copy (rule set rs-policy-v1); after an administrator
             # activates rs-policy-v2 the same bytes are blocked by the content-defined profile. Real decisions throughout.
             source = register("Synthetic source sample", "source")
-            assert [(p["profile_id"], p["fingerprinted"], p["chunk_count"]) for p in source["profiles"]] == [("rs-fixed-sha256-v1", True, 7), ("rs-cdc-gear-v1", True, 4)], source["profiles"]
+            assert [(p["profile_id"], p["fingerprinted"], p["chunk_count"]) for p in source["profiles"]] == [
+                ("rs-fixed-sha256-v1", True, 7),
+                ("rs-cdc-gear-v1", True, 4),
+                ("rs-winnowing-v1", True, 52),
+            ], source["profiles"]
             expect(page.get_by_role("list", name="Detection profiles").first).to_contain_text("4 chunks registered"); axe("asset details with profiles"); passed("asset details list the fingerprints of each detection profile")
             missed = transfer("source_shifted", "ALLOWED"); assert [e["profile_id"] for e in missed["scan"]["detection"]["profiles"]] == ["rs-fixed-sha256-v1"]
             expect(page.locator(".verdict-why")).to_contain_text("Content-defined chunks were not evaluated"); passed("shifted copy is a recorded miss of the fixed profile under rule set rs-policy-v1")

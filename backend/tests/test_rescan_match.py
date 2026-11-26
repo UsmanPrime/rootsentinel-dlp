@@ -204,7 +204,7 @@ def test_the_registered_length_sets_follow_the_registry_at_once_and_the_visitor_
         s.info.pop("synthetic_only")
         s.execute(update(Asset).where(Asset.label == "later-asset").values(synthetic=True))
         s.info["synthetic_only"] = True
-        assert rescan_match.registered_lengths(s).exact == frozenset({777})
+        assert rescan_match.registered_lengths(s).exact == frozenset()
 
 
 def test_a_segment_of_an_unregistered_total_length_still_matches_a_registered_fixed_and_cdc_chunk(system):

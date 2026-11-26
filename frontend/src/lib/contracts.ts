@@ -229,8 +229,9 @@ export type PolicyInput = {
   "block_enabled"?: boolean;
   "cdc_threshold"?: (number | null);
   "expected_version": string;
-  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | "rs-policy-v4" | null);
+  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | "rs-policy-v4" | "rs-policy-v5" | null);
   "threshold"?: number;
+  "winnowing_threshold"?: (number | null);
 };
 
 export type PolicyPage = {
@@ -248,6 +249,7 @@ export type PolicyView = {
   "number": number;
   "rule_set"?: string;
   "threshold": number;
+  "winnowing_threshold"?: (number | null);
 };
 
 export type ProfileEvidence = {
@@ -260,6 +262,7 @@ export type ProfileEvidence = {
 export type ProfileMatch = {
   "asset_id": string;
   "coverage": Coverage;
+  "distinct_fingerprints"?: (number | null);
   "intervals": Array<[number, number]>;
   "matched_bytes": number;
   "matched_chunks": number;

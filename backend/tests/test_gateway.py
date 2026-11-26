@@ -376,7 +376,7 @@ def test_upgrade_phase02_preserves_existing_history(system, monkeypatch):
         assert s.get(AssetVersion, version.id).file_sha256 == sha256(PROTECTED).hexdigest()
         # The upgrade adds no fingerprints: the old version keeps only the fixed profile.
         assert [(p.profile_id, p.fingerprinted) for p in version_view(s, version.asset_id, version.id).profiles] == [
-            ("rs-fixed-sha256-v1", True), ("rs-cdc-gear-v1", False)]
+            ("rs-fixed-sha256-v1", True), ("rs-cdc-gear-v1", False), ("rs-winnowing-v1", False)]
 
 
 def test_tampered_database_audit_cannot_release(client, login):

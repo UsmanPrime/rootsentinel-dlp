@@ -206,3 +206,24 @@ def test_output_is_deterministic():
     data = b"ab" + STANDARD + b"\n" + base64.b64encode(STANDARD)
     first = [(s.index, s.parent, s.run, s.span, s.variant, s.shift, s.depth, sha256(s.data).hexdigest()) for s in decode_layers(data)]
     assert first == [(s.index, s.parent, s.run, s.span, s.variant, s.shift, s.depth, sha256(s.data).hexdigest()) for s in decode_layers(data)]
+
+
+def test_compact_regex_preserves_legacy_decoder_results(monkeypatch):
+    from random import Random
+    import re
+
+    from app import rescan
+
+    rng = Random(1462)
+    pieces = (b"A", b"z", b"-", b"+", b"\\/", b"\\u002F", b"\\u002b", b"=", b"\\u003D",
+              b" ", b"\\n", b"\\r\\n", b"\r\n", b"\n", b"(", b"\\u002a", b'"')
+    inputs = [b"A" * 65536 + b"="]
+    inputs.extend(b"".join(rng.choices(pieces, weights=(30, 30, 3, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1),
+                                       k=rng.randrange(30, 650))) for _ in range(150))
+    new = [rescan.decode_layers(data) for data in inputs]
+    # The previous parser expressed even a plain ASCII stretch as per-character alternatives.
+    token = re.compile(rb"(?!(?<=\\)[nr])(?:%s){%d,}%s{0,2}" % (rescan._CHAR, rescan.MIN_LINE, rescan._PAD))
+    line = re.compile(rb"(?:%s)+%s{0,2}" % (rescan._CHAR, rescan._PAD))
+    monkeypatch.setattr(rescan, "_TOKEN", token)
+    monkeypatch.setattr(rescan, "_LINE", line)
+    assert [rescan.decode_layers(data) for data in inputs] == new

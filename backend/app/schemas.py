@@ -37,7 +37,7 @@ class AuthView(Schema):
     visitor: VisitorInfo | None = None
 
 
-RuleSet = Literal["rs-policy-v1", "rs-policy-v2", "rs-policy-v3", "rs-policy-v4"]
+RuleSet = Literal["rs-policy-v1", "rs-policy-v2", "rs-policy-v3", "rs-policy-v4", "rs-policy-v5"]
 
 
 class PolicyInput(Schema):
@@ -48,6 +48,7 @@ class PolicyInput(Schema):
     rule_set: RuleSet | None = None
     # Only with rs-policy-v2, rs-policy-v3 and rs-policy-v4. Omitted: the previous value, or the documented default.
     cdc_threshold: int | None = Field(default=None, ge=1, le=10485760, strict=True)
+    winnowing_threshold: int | None = Field(default=None, ge=128, le=2097152, strict=True)
 
 
 class PolicyView(Schema):
@@ -59,6 +60,7 @@ class PolicyView(Schema):
     created_at: datetime
     rule_set: str = "rs-policy-v1"
     cdc_threshold: int | None = None
+    winnowing_threshold: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProfileView(Schema):
@@ -164,6 +166,7 @@ class ProfileMatch(Schema):
     matched_chunks: int
     coverage: Coverage
     intervals: list[tuple[int, int]]
+    distinct_fingerprints: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class EncodingInfo(Schema):

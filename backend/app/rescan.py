@@ -58,8 +58,12 @@ URL_SAFE = "url-safe"
 # right after a backslash: that is the end of a literal \n or \r line break, not the first letter of a line.
 _CHAR = rb"(?:[A-Za-z0-9+/_-]|\\/|\\u002[FfBb])"
 _PAD = rb"(?:=|\\u003[Dd])"
-_TOKEN = re.compile(rb"(?!(?<=\\)[nr])(?:%s){%d,}%s{0,2}" % (_CHAR, MIN_LINE, _PAD))
-_LINE = re.compile(rb"(?:%s)+%s{0,2}" % (_CHAR, _PAD))
+# A plain run, an escaped alphabet character and padding have disjoint syntax.
+# Consume the required prefix first, then consume ASCII stretches without retaining
+# a regex backtracking entry per byte of a long base64 token.
+_TAIL = rb"(?:[A-Za-z0-9+/_-]++|\\/|\\u002[FfBb])*+"
+_TOKEN = re.compile(rb"(?!(?<=\\)[nr])%s{%d}%s%s{0,2}" % (_CHAR, MIN_LINE, _TAIL, _PAD))
+_LINE = re.compile(rb"%s%s%s{0,2}" % (_CHAR, _TAIL, _PAD))
 _ESCAPE = re.compile(rb"\\/|\\u002[FfBb]|\\u003[Dd]")
 _UNESCAPED = {b"\\/": b"/", b"\\u002f": b"/", b"\\u002b": b"+", b"\\u003d": b"="}
 _SEPARATE = re.compile(rb"[+/]")

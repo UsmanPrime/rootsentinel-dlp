@@ -24,6 +24,16 @@ const messages: Record<string, string> = {
     "These exact bytes are already registered for this asset.",
   ASSET_VERSION_CONFLICT:
     "The asset changed or was retired. Refresh before adding a version.",
+  ASSET_CONTENT_MISMATCH:
+    "The supplied file differs from the registered version. Choose its original bytes.",
+  SYNTHETIC_ASSET_IMMUTABLE:
+    "The public demonstration seed has a fixed version.",
+  WINNOWING_REGISTRY_LIMIT:
+    "The asset or registry has reached its winnowing fingerprint quota.",
+  WINNOWING_BACKFILL_REQUIRED:
+    "Complete winnowing fingerprints for every active asset before selecting this policy.",
+  VISITOR_FIXTURES_UNAVAILABLE:
+    "The public demonstration fixtures are unavailable.",
   POLICY_VERSION_CONFLICT:
     "The policy changed while you were editing. Refresh and review the active version.",
   INCIDENT_VERSION_CONFLICT:
@@ -73,6 +83,12 @@ export const reasonText: Record<string, string> = {
     "Matching bytes for a protected asset meet the active policy threshold.",
   CDC_THRESHOLD_MET:
     "Content-defined chunks shared with a protected asset meet the active policy threshold.",
+  WINNOWING_THRESHOLD_MET:
+    "At least four distinct fingerprints for one protected version meet the covered-byte threshold.",
+  WINNOWING_LIMIT:
+    "The winnowing evaluation reached its work limit. Release is unavailable.",
+  WINNOWING_BACKFILL_REQUIRED:
+    "The active registry has incomplete winnowing fingerprints. Release is unavailable.",
   RESCAN_LIMIT_EXCEEDED:
     "The base64 content was larger than the decoder's bound, so the file could not be fully checked. It is blocked, never allowed.",
   NO_QUALIFYING_MATCH:

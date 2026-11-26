@@ -14,7 +14,7 @@ required checks on `main`. Security scanners run as steps inside these jobs and 
 | Job | Runs |
 |---|---|
 | `backend (3.12)`, `backend (3.13)` | `pytest` in `backend` (SQLite), `scripts/fixtures.py`, `scripts/cdc_vectors.py`, `scripts/frontend_contracts.py --check`, `git diff --exit-code`; on the 3.12 leg also the gate script tests, bandit, pip-audit, actionlint and zizmor |
-| `browser` | Builds the interface, serves it from the API (`tests.browser_server`), runs `scripts/browser_phase04.py` and `scripts/browser_phase04_negative.py`, then on a second harness with visitor mode on `scripts/browser_visitor.py` and `scripts/browser_live_feed.py`; uploads only the sanitized JSON reports |
+| `browser` | Covers the signed-in and visitor workflows, live feed, winnowing backfill, v5 activation, and raw and decoded enforcement through the built interface. Stores sanitized JSON reports. |
 | `postgres` | The same backend `pytest` suite against a disposable PostgreSQL 17 service (image pinned by digest), `git diff --exit-code` |
 | `frontend` | `npm ci`, `npm run typecheck`, `npm run format:check` (Prettier), `npm test` (Vitest), `npm run build`, `git diff --exit-code`; also gitleaks over the full history and the working tree (before Node is installed) and `npm audit` |
 | `agent (3.12)`, `agent (3.13)` | `scripts/source_corpus.py`, agent `pytest`, `scripts/demo_agent.py`, `scripts/audit_publication.py`, `git diff --exit-code` |

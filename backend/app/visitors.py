@@ -176,6 +176,14 @@ class VisitorService:
         if result.rowcount != 1:
             raise DomainError("VISITOR_SCAN_CAP", 429)
 
+    def check_submission_capacity(self, s, principal):
+        """Skip preparation for an exhausted session. The locked update still enforces the cap."""
+        if s.scalar(select(VisitorSession.session_id).where(
+            VisitorSession.session_id == principal.session_id,
+            VisitorSession.submissions_used < self.settings.visitor_scans_per_session,
+        )) is None:
+            raise DomainError("VISITOR_SCAN_CAP", 429)
+
     def consume_release_attempt(self, principal):
         """A release attempt (allowed or denied) writes audit events, so attempts are capped like submissions."""
         with self.db.transaction() as s:

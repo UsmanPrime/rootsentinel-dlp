@@ -1,5 +1,5 @@
 """Deterministic decisions, separate from matching and from future release."""
-from . import profiles
+from . import profiles, winnowing_match
 from .canaries import CANARY_ID
 from .errors import DomainError, Indeterminate
 from .models import PolicyVersion
@@ -12,15 +12,19 @@ RULE_SET_V1 = "rs-policy-v1"
 RULE_SET_V2 = "rs-policy-v2"
 RULE_SET_V3 = "rs-policy-v3"
 RULE_SET_V4 = "rs-policy-v4"
+RULE_SET_V5 = "rs-policy-v5"
 RULE_SETS = {RULE_SET_V1: (profiles.FIXED_ID,), RULE_SET_V2: (profiles.FIXED_ID, profiles.CDC_ID),
-             RULE_SET_V3: (profiles.FIXED_ID, profiles.CDC_ID), RULE_SET_V4: (profiles.FIXED_ID, profiles.CDC_ID)}
+             RULE_SET_V3: (profiles.FIXED_ID, profiles.CDC_ID), RULE_SET_V4: (profiles.FIXED_ID, profiles.CDC_ID),
+             RULE_SET_V5: (profiles.FIXED_ID, profiles.CDC_ID, profiles.WINNOWING_ID)}
 # Rule sets that evaluate the content-defined profile and so carry a cdc_threshold.
-CDC_RULE_SETS = (RULE_SET_V2, RULE_SET_V3, RULE_SET_V4)
+CDC_RULE_SETS = (RULE_SET_V2, RULE_SET_V3, RULE_SET_V4, RULE_SET_V5)
 # Detectors that look at the upload alone (no asset fingerprints). rs-policy-v3 adds the canary token check.
-DETECTORS = {RULE_SET_V3: (CANARY_ID,), RULE_SET_V4: (CANARY_ID,)}
+DETECTORS = {RULE_SET_V3: (CANARY_ID,), RULE_SET_V4: (CANARY_ID,), RULE_SET_V5: (CANARY_ID,)}
 # The nominal average chunk size and twice the fixed profile's default threshold: no chunk below the normal
 # size blocks on its own. A starting value, to be tuned by the detection evaluation.
 DEFAULT_CDC_THRESHOLD = 2048
+DEFAULT_WINNOWING_THRESHOLD = 2048
+MIN_WINNOWING_DIGESTS = 4
 
 
 def policy_view(policy) -> PolicyView:
@@ -44,12 +48,20 @@ def active_policy(s, state):
     if policy.rule_set not in RULE_SETS or (policy.rule_set in CDC_RULE_SETS) != (policy.cdc_threshold is not None) \
             or (policy.cdc_threshold is not None and not valid_threshold(policy.cdc_threshold)):
         raise Indeterminate("POLICY_UNAVAILABLE")
+    if (policy.rule_set == RULE_SET_V5) != (policy.winnowing_threshold is not None) or (
+        policy.winnowing_threshold is not None and not 128 <= policy.winnowing_threshold <= 2097152
+    ):
+        raise Indeterminate("POLICY_UNAVAILABLE")
     return policy
 
 
-def evaluate(detection: DetectionView | None, policy: PolicyView | None, *, authorized=True, rescan=None) -> DecisionView:
+def evaluate(detection: DetectionView | None, policy: PolicyView | None, *, authorized=True, rescan=None,
+             winnowed=None, winnowing_error=None) -> DecisionView:
     if not authorized or detection is None or policy is None or not 1 <= policy.threshold <= 10485760:
         return DecisionView(outcome="INDETERMINATE", reason="INVALID_EVALUATION_CONTEXT", qualifying_versions=[])
+    if policy.rule_set == RULE_SET_V5:
+        legacy = evaluate_v4(detection, policy.model_copy(update={"rule_set": RULE_SET_V4}), rescan)
+        return evaluate_v5(legacy, policy, winnowed, winnowing_error)
     if policy.rule_set == RULE_SET_V4:
         return evaluate_v4(detection, policy, rescan)
     if policy.rule_set == RULE_SET_V3:
@@ -132,15 +144,37 @@ def evaluate_v4(detection: DetectionView, policy: PolicyView, rescan) -> Decisio
     return DecisionView(outcome="ALLOW", reason="NO_QUALIFYING_MATCH", qualifying_versions=[])
 
 
-def new_policy(s, state, previous, actor_id, *, threshold, block_enabled, rule_set=None, cdc_threshold=None):
+def evaluate_v5(legacy, policy, evidence, error):
+    # Preserve canary precedence, exact matches, other v4 blockers and fail-closed decoder semantics.
+    if legacy.outcome != "ALLOW":
+        return legacy
+    if not evidence or policy.winnowing_threshold is None:
+        return DecisionView(outcome="INDETERMINATE", reason=error or "INVALID_EVALUATION_CONTEXT", qualifying_versions=[])
+    qualified = sorted({match.version_id for profile in evidence for match in profile.matches
+                        if match.matched_bytes >= policy.winnowing_threshold
+                        and (match.distinct_fingerprints or 0) >= MIN_WINNOWING_DIGESTS})
+    if policy.block_enabled and qualified:
+        return DecisionView(outcome="BLOCK", reason="WINNOWING_THRESHOLD_MET", qualifying_versions=qualified)
+    return legacy
+
+
+def new_policy(s, state, previous, actor_id, *, threshold, block_enabled, rule_set=None, cdc_threshold=None,
+               winnowing_threshold=None):
     """Append a policy version and make it active. The caller holds the registry lock."""
     rule_set = rule_set or previous.rule_set
     if rule_set in CDC_RULE_SETS:
         cdc_threshold = cdc_threshold or previous.cdc_threshold or DEFAULT_CDC_THRESHOLD
     elif cdc_threshold is not None:
         raise DomainError("INVALID_REQUEST", 422)  # rs-policy-v1 does not evaluate the content-defined profile
+    if rule_set == RULE_SET_V5:
+        if winnowing_match.missing_current(s):
+            raise DomainError("WINNOWING_BACKFILL_REQUIRED", 409)
+        winnowing_threshold = winnowing_threshold or previous.winnowing_threshold or DEFAULT_WINNOWING_THRESHOLD
+    elif winnowing_threshold is not None:
+        raise DomainError("INVALID_REQUEST", 422)
     new = PolicyVersion(number=previous.number + 1, threshold=threshold, block_enabled=block_enabled,
-                        actor_id=actor_id, rule_set=rule_set, cdc_threshold=cdc_threshold)
+                        actor_id=actor_id, rule_set=rule_set, cdc_threshold=cdc_threshold,
+                        winnowing_threshold=winnowing_threshold)
     s.add(new)
     s.flush()
     state.policy_id = new.id
@@ -154,4 +188,5 @@ def change_policy(s, principal, request: PolicyInput):
     if previous.id != request.expected_version:
         raise DomainError("POLICY_VERSION_CONFLICT", 409)
     return policy_view(new_policy(s, state, previous, principal.id, threshold=request.threshold,
-        block_enabled=request.block_enabled, rule_set=request.rule_set, cdc_threshold=request.cdc_threshold))
+        block_enabled=request.block_enabled, rule_set=request.rule_set, cdc_threshold=request.cdc_threshold,
+        winnowing_threshold=request.winnowing_threshold))

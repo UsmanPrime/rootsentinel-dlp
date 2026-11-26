@@ -6,6 +6,7 @@ state file is for the local Playwright test only; never publish it. Stop with Ct
 import json
 import os
 from pathlib import Path
+from random import Random
 import secrets
 import tempfile
 
@@ -17,13 +18,14 @@ from app.api import create_app
 from app.audit import AuditService, KeyRing
 from app.audit_keys import provision, provision_signing
 from app.bootstrap import (activate_base64_rule_set, activate_canary_rule_set, activate_rule_set, mark_synthetic, seed_assets,
-                           seed_synthetic_canary)
+                           seed_synthetic_canary, system_actor)
 from app.transparency import SigningKeys
 from app.auth import HASHER
 from app.config import StoragePaths, validate_external_path
 from app.db import Database
 from app.feed import UVICORN_WS
 from app.models import User
+from app.registry import register
 from app.settings import Settings, SOURCE_ROOT
 
 
@@ -49,6 +51,12 @@ def main():
         command.upgrade(cfg, "head")
         password = secrets.token_urlsafe(32)
         db = Database(settings.database_url)
+        if os.environ.get("ROOTSENTINEL_BROWSER_WINNOWING") == "1":
+            actor = system_actor(db)
+            with db.transaction() as s:
+                register(s, actor, "Synthetic legacy excerpts", Random(51801).randbytes(22000))
+            command.downgrade(cfg, "0008")
+            command.upgrade(cfg, "head")
         if visitor:
             # The synthetic seed assets, the synthetic canary and rule set rs-policy-v4, as the hosted bootstrap leaves them.
             audit = AuditService(KeyRing.load(key_file), settings.checkpoint_root, SigningKeys.load(signing_file))

@@ -1,9 +1,10 @@
 # Detection specification
 
-Detection compares the raw bytes of a submitted file with registered protected assets. It has two
-profiles. `rs-fixed-sha256-v1` is the Phase 01 cryptographic profile and is unchanged: no hash,
-descriptor, tree rule, fixture or public cryptographic function of it changed. `rs-cdc-gear-v1` is a
-second, separate profile that cuts a file at positions chosen by its content.
+Detection compares submitted bytes with registered protected assets.
+`rs-fixed-sha256-v1` fingerprints fixed blocks and commits to their ordered
+descriptors with a Merkle root. `rs-cdc-gear-v1` cuts a file at positions
+chosen by its content. `rs-winnowing-v1` selects fingerprints of short
+byte regions at positions chosen by the surrounding bytes.
 
 `app.detection.detect(session, fingerprint, registry_revision)` returns the fixed profile's evidence.
 `app.profiles.extend(...)` adds the evidence of every other profile the active policy names.
@@ -522,3 +523,36 @@ chunks are similarity evidence only and are covered by no Merkle root.
 
 The registry is one workspace, not a multi-tenant service. Detection receives no
 destination context: the gateway and the staging agent decide where released bytes go.
+## Winnowing profile
+
+`rs-winnowing-v1` fingerprints the original bytes without normalization.
+It ranks every 128-byte gram at a one-byte stride using a base-257 rolling
+polynomial modulo 2⁶⁴. The polynomial evaluates each byte as its value plus
+one. Each complete window of 256 ranks selects the rightmost minimum. The
+selector emits an offset once, even when successive windows select it.
+Inputs shorter than 128 bytes produce zero fingerprints. Inputs with 1
+through 255 grams use one window over all available ranks.
+
+An identical region of at least 383 bytes contains a complete window.
+Completed fingerprints of both inputs select a shared gram at the same
+relative position in that region. The registry compares the full SHA-256
+of each selected gram. A rolling-rank collision can change which gram is
+selected. It cannot establish a match. These properties follow from
+Schleimer, Wilkerson and Aiken's definition of local winnowing. See
+[the SIGMOD paper](https://theory.stanford.edu/~aiken/publications/papers/sigmod03.pdf)
+and [the author's implementation errata](https://sschleimer.warwick.ac.uk/Maths/winnowing.html).
+
+A match reports the union of the half-open destination ranges of selected
+grams with registered SHA-256 matches. Coverage measures bytes in that
+union. It does not estimate total file similarity or establish where a
+region occurred in the source. Repeated matches can add new destination
+coverage. The same digest counts once per protected version and evaluated
+layer or depth. Shared boilerplate can count toward coverage. The 383-byte
+fingerprint guarantee is independent of the v5 blocking criteria of a
+configured number of covered bytes and at least four distinct fingerprints.
+
+The selector uses a bounded monotonic queue. The evaluator caps cumulative
+winnowing input at 6 MiB across the upload and distinct decoded buffers that
+contain at least one gram. Lookup keys, stored destination spans, returned
+candidate rows, retained decoded occurrences and evidence expansion are
+bounded. An evaluation that exhausts a bound cannot authorize release.

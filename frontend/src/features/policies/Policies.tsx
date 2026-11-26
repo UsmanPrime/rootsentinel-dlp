@@ -21,11 +21,16 @@ const RULE_SET_V1 = "rs-policy-v1";
 const RULE_SET_V2 = "rs-policy-v2";
 const RULE_SET_V3 = "rs-policy-v3";
 const RULE_SET_V4 = "rs-policy-v4";
+const RULE_SET_V5 = "rs-policy-v5";
 /** Rule sets that evaluate content-defined chunks and so carry a content-defined threshold. */
 const usesContentChunks = (ruleSet: string | null | undefined) =>
-  ruleSet === RULE_SET_V2 || ruleSet === RULE_SET_V3 || ruleSet === RULE_SET_V4;
+  ruleSet === RULE_SET_V2 ||
+  ruleSet === RULE_SET_V3 ||
+  ruleSet === RULE_SET_V4 ||
+  ruleSet === RULE_SET_V5;
 /** The server's default (policy.DEFAULT_CDC_THRESHOLD), offered when a policy first moves to rs-policy-v2. */
 const DEFAULT_CDC_THRESHOLD = 2048;
+const DEFAULT_WINNOWING_THRESHOLD = 2048;
 
 export default function Policies() {
   useTitle("Policies");
@@ -53,6 +58,18 @@ export default function Policies() {
     }
     const ruleSet = String(values.get("rule_set"));
     const cdcThreshold = Number(values.get("cdc_threshold"));
+    const winnowingThreshold = Number(values.get("winnowing_threshold"));
+    if (
+      ruleSet === RULE_SET_V5 &&
+      (!Number.isInteger(winnowingThreshold) ||
+        winnowingThreshold < 128 ||
+        winnowingThreshold > 2097152)
+    ) {
+      setThresholdError(
+        "Enter a whole number of winnowing coverage bytes from 128 to 2,097,152.",
+      );
+      return;
+    }
     if (
       usesContentChunks(ruleSet) &&
       (!Number.isInteger(cdcThreshold) ||
@@ -76,6 +93,9 @@ export default function Policies() {
             rule_set: ruleSet,
             ...(usesContentChunks(ruleSet)
               ? { cdc_threshold: cdcThreshold }
+              : {}),
+            ...(ruleSet === RULE_SET_V5
+              ? { winnowing_threshold: winnowingThreshold }
               : {}),
           }),
           auth!.csrf_token,
@@ -155,13 +175,15 @@ export default function Policies() {
                 <span className="field-caption">RULE SET</span>
                 <strong>{active.data.rule_set ?? RULE_SET_V1}</strong>
                 <p>
-                  {active.data.rule_set === RULE_SET_V4
-                    ? "Everything in rs-policy-v3, also applied to content found inside base64 (up to two levels). Each decoded segment and each depth is judged on its own; nothing is added up across depths or with the file itself."
-                    : active.data.rule_set === RULE_SET_V3
-                      ? "Fixed blocks, content-defined chunks and canary tokens. A registered canary always blocks, whatever the thresholds."
-                      : active.data.rule_set === RULE_SET_V2
-                        ? "Evaluates fixed blocks and content-defined chunks."
-                        : "Evaluates fixed blocks only. Shifted copies are missed."}
+                  {active.data.rule_set === RULE_SET_V5
+                    ? "Evaluates winnowing in the upload and decoded base64 content alongside the existing detection profiles."
+                    : active.data.rule_set === RULE_SET_V4
+                      ? "Everything in rs-policy-v3, also applied to content found inside base64 (up to two levels). Each decoded segment and each depth is judged on its own; nothing is added up across depths or with the file itself."
+                      : active.data.rule_set === RULE_SET_V3
+                        ? "Fixed blocks, content-defined chunks and canary tokens. A registered canary always blocks, whatever the thresholds."
+                        : active.data.rule_set === RULE_SET_V2
+                          ? "Evaluates fixed blocks and content-defined chunks."
+                          : "Evaluates fixed blocks only. Shifted copies are missed."}
                 </p>
               </div>
               <div>
@@ -175,6 +197,18 @@ export default function Policies() {
                   Bytes in shared content-defined chunks, per asset version.
                 </p>
               </div>
+              {active.data.rule_set === RULE_SET_V5 && (
+                <div>
+                  <span className="field-caption">WINNOWING THRESHOLD</span>
+                  <strong>
+                    {active.data.winnowing_threshold?.toLocaleString()} B
+                  </strong>
+                  <p>
+                    Coverage and at least four distinct fingerprints for one
+                    protected version.
+                  </p>
+                </div>
+              )}
             </div>
             <p className="help-text break">
               Policy ID {active.data.id} · Author{" "}
@@ -209,6 +243,13 @@ export default function Policies() {
                 the server applies the content-defined threshold per asset. Rule
                 set rs-policy-v1 skips this step.
               </li>
+              {active.data.rule_set === RULE_SET_V5 && (
+                <li>
+                  <strong>Qualifying winnowing coverage → BLOCK.</strong> When
+                  enabled, a protected version must meet the covered-byte
+                  threshold and share at least four distinct fingerprints.
+                </li>
+              )}
               <li>
                 <strong>No qualifying match → ALLOW.</strong> Release still
                 requires current revisions, an intact snapshot and mandatory
@@ -226,6 +267,7 @@ export default function Policies() {
                     <th>Block matching</th>
                     <th>Threshold</th>
                     <th>Content-defined</th>
+                    <th>Winnowing</th>
                     <th>Created</th>
                     <th>Author</th>
                   </tr>
@@ -243,6 +285,11 @@ export default function Policies() {
                       <td>
                         {p.cdc_threshold
                           ? `${p.cdc_threshold.toLocaleString()} B`
+                          : "Not evaluated"}
+                      </td>
+                      <td>
+                        {p.winnowing_threshold
+                          ? `${p.winnowing_threshold.toLocaleString()} B`
                           : "Not evaluated"}
                       </td>
                       <td>{date(p.created_at)}</td>
@@ -319,6 +366,9 @@ export default function Policies() {
                   <option value={RULE_SET_V4}>
                     rs-policy-v4 · also looks inside base64 encoded content
                   </option>
+                  <option value={RULE_SET_V5}>
+                    rs-policy-v5 · adds winnowing coverage
+                  </option>
                 </select>
               </label>
               {usesContentChunks(ruleSet ?? active.data.rule_set) && (
@@ -342,6 +392,33 @@ export default function Policies() {
                   />
                 </label>
               )}
+              {(ruleSet ?? active.data.rule_set) === RULE_SET_V5 && (
+                <label>
+                  Minimum bytes covered by winnowing fingerprints
+                  <input
+                    type="number"
+                    name="winnowing_threshold"
+                    min={128}
+                    max={2097152}
+                    step={1}
+                    defaultValue={
+                      active.data.winnowing_threshold ??
+                      DEFAULT_WINNOWING_THRESHOLD
+                    }
+                    required
+                    aria-invalid={thresholdError ? true : undefined}
+                    aria-describedby={
+                      thresholdError ? "threshold-error" : undefined
+                    }
+                    onChange={() => setThresholdError("")}
+                  />
+                  <span className="help-text">
+                    One protected version also needs at least four distinct
+                    fingerprints. Complete winnowing backfills in Protected
+                    assets before activating this rule set.
+                  </span>
+                </label>
+              )}
               {thresholdError && (
                 <p id="threshold-error" className="field-error">
                   {thresholdError}
@@ -349,9 +426,9 @@ export default function Policies() {
               )}
               <p className="help-text">
                 Exact protected-file matches always BLOCK. Turning off block
-                matching switches off both partial rules. Content-defined chunks
-                are compared only with asset versions that carry them; a version
-                registered earlier needs a new version first.
+                matching switches off partial rules. Older versions can gain
+                missing fingerprints with a verified upload of their original
+                bytes.
               </p>
               <Failure error={action.error} />
               <div className="dialog-actions">

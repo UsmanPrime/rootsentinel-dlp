@@ -291,3 +291,33 @@ an entry, aggregates come first, at most 64 entries are returned, and `omitted_a
 The decision does not depend on what is shown. The decision reason is the inner rule's (`EXACT_PROTECTED_FILE`,
 `BLOCK_THRESHOLD_MET`, `CDC_THRESHOLD_MET` or `CANARY_TOKEN_MATCHED`). A new reason, `RESCAN_LIMIT_EXCEEDED`, is a BLOCK
 returned when the decoded size of an upload exceeds the decoder's bound. Decoded bytes are never returned.
+
+## Winnowing and registry backfill
+
+`POST /api/v1/assets/{asset_id}/profiles?expected_version=N` accepts the
+original bytes as `application/octet-stream`. It requires the ADMIN role
+and the normal mutation CSRF token. It returns the current version with
+its profile completion status. A repeat request with the same version
+and bytes returns the same status without another registry revision or
+audit event. A stale version or mismatched content returns 409. A
+fingerprint quota refusal returns 422. The backfill body is processed in
+memory.
+
+`POST /api/v1/policies` accepts `rs-policy-v5` and an optional
+`winnowing_threshold` of 128 through 2,097,152 bytes. Omitting the
+threshold retains the current v5 value or uses 2,048 bytes. A missing
+profile on a current active version causes a 409
+`WINNOWING_BACKFILL_REQUIRED`. Asset version responses distinguish
+missing fingerprints from a completed profile that selected zero
+fingerprints.
+
+Winnowing scan evidence uses `profile_id: "rs-winnowing-v1"` and adds
+`distinct_fingerprints` to its version matches. Coverage and intervals
+describe destination bytes. For this profile, `chunk_count` is the number
+of distinct selected digests in an upload or segment. A depth aggregate has
+no common count across its per-version interpretations and uses zero.
+A qualifying match returns
+`WINNOWING_THRESHOLD_MET`. Incomplete evaluations may return
+`WINNOWING_LIMIT` or `WINNOWING_BACKFILL_REQUIRED` with
+`INDETERMINATE`. See the [policy specification](policy-spec.md) for
+activation and rollback.

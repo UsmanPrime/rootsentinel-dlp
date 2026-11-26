@@ -75,7 +75,7 @@ def matched(result, profile_id):
 
 # ---------------------------------------------------------------------------------------------- the registry
 def test_the_registry_lists_the_fixed_profile_first_and_refuses_replacement():
-    assert [p.id for p in profiles.registered()] == [FIXED, CDC]
+    assert [p.id for p in profiles.registered()] == [FIXED, CDC, profiles.WINNOWING_ID]
     assert profiles.get(FIXED) is profiles.FIXED and profiles.get(CDC) is profiles.CDC
     assert profiles.FIXED.fingerprint is fingerprint_bytes and profiles.CDC.fingerprint is cdc_chunks
     with pytest.raises(ValueError, match="never replaced"):
@@ -87,7 +87,8 @@ def test_the_registry_lists_the_fixed_profile_first_and_refuses_replacement():
 
 
 def test_published_parameters():
-    fixed, content = (p.view() for p in profiles.registered())
+    fixed, content, winnowing = (p.view() for p in profiles.registered())
+    assert winnowing.parameters["guarantee_bytes"] == 383
     assert (fixed.id, fixed.version, fixed.parameters) == (FIXED, 1, {"chunk_size": 1024, "chunk_hash": "SHA-256"})
     assert (content.id, content.version) == (CDC, 1)
     assert content.parameters == {
@@ -122,7 +123,7 @@ def test_a_new_version_is_fingerprinted_with_every_profile_and_fixed_rows_are_as
         rows = s.scalars(select(AssetCdcChunk).where(AssetCdcChunk.version_id == version.id).order_by(AssetCdcChunk.offset)).all()
         assert [(c.offset, c.length, c.sha256) for c in rows] == [(c.offset, c.length, c.sha256) for c in cdc_chunks(data)]
         assert sum(c.length for c in rows) == len(data)
-    assert [p.model_dump() for p in version.profiles] == [
+    assert [p.model_dump() for p in version.profiles[:2]] == [
         {"profile_id": FIXED, "fingerprinted": True, "chunk_count": 9},
         {"profile_id": CDC, "fingerprinted": True, "chunk_count": 4}]
     assert version.manifest.profile_id == FIXED and [c.model_dump() for c in version.chunks] == [c.to_dict() for c in fp.chunks]
@@ -143,7 +144,8 @@ def test_a_version_without_cdc_rows_reports_it_and_can_be_completed_only_from_th
     with monkeypatch.context() as before:      # a version registered before the profile existed
         before.setattr(profiles, "store_additional", lambda *_: None)
         version = add(system, "Old", data)
-    assert [(p.profile_id, p.fingerprinted, p.chunk_count) for p in version.profiles] == [(FIXED, True, 7), (CDC, False, 0)]
+    assert [(p.profile_id, p.fingerprinted, p.chunk_count) for p in version.profiles] == [
+        (FIXED, True, 7), (CDC, False, 0), (profiles.WINNOWING_ID, False, 0)]
     with db.transaction() as s:
         with pytest.raises(DomainError, match="FORBIDDEN|ROLE"):
             add_missing_profiles(s, actors["analyst"], version.asset_id, data)
@@ -159,7 +161,8 @@ def test_a_version_without_cdc_rows_reports_it_and_can_be_completed_only_from_th
         assert [r.action for r in s.scalars(select(RegistryRevision).order_by(RegistryRevision.number))] == ["REGISTER", "PROFILE_ADDED"]
         after = version_view(s, version.asset_id, version.id)
         assert after.model_dump(exclude={"profiles"}) == version.model_dump(exclude={"profiles"})   # nothing else changed
-        assert [(p.profile_id, p.fingerprinted, p.chunk_count) for p in after.profiles] == [(FIXED, True, 7), (CDC, True, 4)]
+        assert [(p.profile_id, p.fingerprinted, p.chunk_count) for p in after.profiles[:2]] == [(FIXED, True, 7), (CDC, True, 4)]
+        assert after.profiles[2].fingerprinted
 
 
 def test_a_retired_asset_is_not_completed(system, monkeypatch):
@@ -463,7 +466,8 @@ def test_rule_set_v2_evaluation(view, rules, expected):
 
 
 def test_rule_sets_name_their_profiles():
-    assert RULE_SETS == {RULE_SET_V1: (FIXED,), RULE_SET_V2: (FIXED, CDC), RULE_SET_V3: (FIXED, CDC), RULE_SET_V4: (FIXED, CDC)}
+    assert RULE_SETS == {RULE_SET_V1: (FIXED,), RULE_SET_V2: (FIXED, CDC), RULE_SET_V3: (FIXED, CDC),
+                         RULE_SET_V4: (FIXED, CDC), "rs-policy-v5": (FIXED, CDC, profiles.WINNOWING_ID)}
     assert profiles_for(RULE_SET_V1) == (FIXED,) and profiles_for(RULE_SET_V2) == (FIXED, CDC) and profiles_for(RULE_SET_V3) == (FIXED, CDC)
     assert profiles_for(RULE_SET_V4) == (FIXED, CDC)
     with pytest.raises(Indeterminate, match="POLICY_UNAVAILABLE"):
@@ -525,11 +529,11 @@ def activate_over_http(client):
 def test_api_registration_policy_scan_and_blocked_transfer(client, login):
     login(client)
     listed = client.get("/api/v1/detection/profiles")
-    assert listed.status_code == 200 and [p["id"] for p in listed.json()] == [FIXED, CDC]
+    assert listed.status_code == 200 and [p["id"] for p in listed.json()] == [FIXED, CDC, profiles.WINNOWING_ID]
     assert listed.json()[1]["parameters"]["gear_table_sha256"].startswith("6a80b73d")
     data = PROTECTED_FILES["protected/auth/token_vault.py"]
     version = client.post("/api/v1/assets?label=Token vault", content=data, headers=OCTET).json()
-    assert version["profiles"] == [{"profile_id": FIXED, "fingerprinted": True, "chunk_count": 9},
+    assert version["profiles"][:2] == [{"profile_id": FIXED, "fingerprinted": True, "chunk_count": 9},
                                    {"profile_id": CDC, "fingerprinted": True, "chunk_count": 4}]
     summaries = client.get(f"/api/v1/assets/{version['asset_id']}/versions").json()
     assert summaries[0]["profiles"] == version["profiles"]

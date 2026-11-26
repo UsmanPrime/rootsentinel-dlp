@@ -9,6 +9,7 @@ import {
   FIXED_PROFILE,
   profileEvidence,
   VerdictExplanation,
+  WINNOWING_PROFILE,
 } from "./Verdict";
 import type { PolicyView, ScanView } from "../lib/contracts";
 import { SessionProvider } from "../lib/session";
@@ -76,6 +77,47 @@ const policyV2: PolicyView = {
   rule_set: "rs-policy-v2",
   cdc_threshold: 2048,
 };
+
+it("shows the distinct fingerprint rule and treats incomplete evaluation as unavailable", () => {
+  const winnowed: ScanView = {
+    ...shifted,
+    decision: { ...shifted.decision, reason: "WINNOWING_THRESHOLD_MET" },
+    detection: {
+      ...shifted.detection,
+      profiles: [
+        {
+          profile_id: WINNOWING_PROFILE,
+          chunk_count: 9,
+          matches: [
+            {
+              ...shifted.detection.profiles![1].matches[0],
+              matched_bytes: 2100,
+              matched_chunks: 4,
+              distinct_fingerprints: 4,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  expect(assetEvidence(winnowed)[0].rows[0].matched_chunks).toBe(4);
+  expect(comparison(winnowed, undefined)).toContain(
+    "both winnowing requirements",
+  );
+  expect(
+    comparison(
+      {
+        ...winnowed,
+        decision: {
+          outcome: "INDETERMINATE",
+          reason: "WINNOWING_LIMIT",
+          qualifying_versions: [],
+        },
+      },
+      undefined,
+    ),
+  ).toContain("Release is unavailable");
+});
 
 const legacy: ScanView = {
   ...shifted,
