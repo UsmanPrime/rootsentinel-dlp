@@ -202,10 +202,17 @@ producer paths, are what the gateway scans and delivers. Test the agent with `py
 
 ## Troubleshooting and limitations
 
-If pytest errors at setup with `PermissionError: [WinError 5] Access is denied` on `%TEMP%\pytest-of-<user>`, that folder was
-left behind with permissions the current account cannot read. The tests themselves are fine: point pytest at another
-temporary folder, for example `python -m pytest --basetemp "$env:LOCALAPPDATA\RootSentinel\pytest-tmp"`, or have the account
-that owns the folder remove it.
+For the Windows verification workspace, use the project virtual environment
+and a fresh directory under the approved D-drive pytest root. Pytest replaces
+its basetemp directory on startup, so select a new child path for each run.
+
+```powershell
+$rsPython = "$env:LOCALAPPDATA\RootSentinel\venvs\phase02\Scripts\python.exe"
+$rsTestTemp = Join-Path 'D:\RootSentinel-Work\pytest-tmp' ([guid]::NewGuid().ToString('N'))
+& $rsPython -m pytest --basetemp $rsTestTemp
+```
+
+This avoids permission errors left by older pytest directories in `%TEMP%`.
 
 Network-restricted environments may support `npm ci --offline` when every locked
 tarball is cached. No custom resolver is needed by normal development.

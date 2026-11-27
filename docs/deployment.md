@@ -1,5 +1,22 @@
 # Local operation and hosted deployment
 
+## Final release prerequisites
+
+Build the locked frontend and apply the existing database migrations in the
+normal release sequence. Confirm that origin, secure cookies, audit keys and
+transparency signing are valid for the target environment. Preserve an
+independent checkpoint or witnessed head before a database or release change.
+
+To enable rule set v5, confirm migration `0009` and complete the original-byte
+profile backfill before the administrator creates a v5 policy version. Plan
+to reevaluate pending transfers after a policy change. Receipt endpoints require
+a separately provisioned private receipt keyring and a worker restart. The
+[demo runbook](demo-runbook.md) describes both procedures.
+
+The Evaluation page reads bundled results. ECS export is an on-demand
+administrator operation. Neither feature requires a scheduled task or an
+additional service. The owner publishes only after all nine checks pass.
+
 The gateway runs locally for development and the staging agent, and as a hosted presenter demo
 on Render with a Neon PostgreSQL database (see the hosted section below). The hosted demo is an
 authenticated-only configuration: there is no anonymous access. `public_demo` remains fail-closed

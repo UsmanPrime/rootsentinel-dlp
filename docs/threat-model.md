@@ -1,5 +1,18 @@
 # Implemented threat model
 
+## Final release boundaries
+
+| Exposure | Control | Residual risk |
+|---|---|---|
+| Encoded or edited copies | Versioned fixed SHA-256, FastCDC, canary, base64 and Winnowing rules | Byte transforms and unsupported formats can erase useful evidence |
+| Receipt misuse | Authorization and audit correlation for receipt verification. Separate owner and single-use checks for release | A receipt depends on the service's shared secret and retained audit evidence |
+| Audit export disclosure or overload | ADMIN authorization, exact origin, CSRF, verification and commit before delivery, visitor exclusion, fixed projection, one concurrent export per worker | Authorized recipients can redistribute the projected metadata. Independent verification requires the audit evidence workflow |
+| Overstated detection coverage | Synthetic labels, separate raw and policy results, published latency boundaries and denominator definitions | A classroom corpus cannot establish accuracy on production data |
+
+The gateway supplies no network destination or adversary attribution from a
+content match. The encoded-file ATT&CK reference is limited to the deliberate
+synthetic scenario in the [evaluation](security-evaluation.md).
+
 The system evaluates authenticated uploads and enforces bounded single-use
 downloads through its controlled gateway, locally and on the hosted demo. The product context and trust-boundary
 diagram are in [architecture](architecture.md); this document specifies today's controls.

@@ -141,9 +141,9 @@ Current entries and why they exist:
 | Tool | Entry | Reason |
 |---|---|---|
 | bandit | `scripts/demo_agent.py` B310, two `# nosec B310` comments (lines that call `urlopen`) | `urlopen` is called only with the loopback URL of the disposable demo gateway that the script starts itself |
-| Trivy | DS002 | The entrypoint starts as root only to copy two secret files into a private location, then runs everything as uid 10001. The `container` job asserts uid 10001 |
+| Trivy | DS002 | The entrypoint prepares private service directories and installs provisioned secret files. It runs migrations and the server as uid 10001, which the container job checks |
 | Trivy | DS031 | `ROOTSENTINEL_AUDIT_KEY_FILE` is a file path, not key material |
-| Trivy | DS026 | The hosting platform probes `/health` itself |
+| Trivy | DS026 | The operator configures the hosted `/health` probe after provisioning the exact public origin |
 | gitleaks | the synthetic canary token and its stored hash, in five named files | They are public test data (see [canary tokens](canary-tokens.md)). The allowlist needs both the exact path and the exact value to match, so a different secret in the same file is still reported |
 | gitleaks | `docs/evidence/phase-01-final-checks.json` line 204 and commit c552b21 line 199 | A file digest under a JSON key that contains the word tokens |
 | gitleaks | commit 7c45c97, `README.md`, line 14 of the diff hunk | A documentation path, not a credential |
@@ -178,15 +178,13 @@ when there is none.
 * When every retry fails, the job fails with the message that it is an infrastructure failure. Re-run the job
   from the Actions page. There is no `continue-on-error`.
 
-An outage of PyPI, npm, the Trivy database or the image registries therefore delays a deploy of `main`. The
-hosting platform deploys `main` only after all nine checks pass, so a red check from an outside outage holds
-the deploy until the check can run again. Plan merges accordingly and do not push on the day of the demo.
+An outage of PyPI, npm, the Trivy database or an image registry can delay release. Wait for all nine checks to pass before the owner merges into `main`, which triggers the hosted deployment.
 
 ## 8. Reports
 
 Reports are uploaded as workflow artifacts for seven days with the already pinned upload action:
 `scan-reports-backend` (pip-audit JSON), `scan-reports-frontend` (npm audit JSON) and `scan-reports-container`
-(the three Trivy JSON reports). The repository is public, so artifacts are public. The Trivy reports mask
+(the three Trivy JSON reports). Workflow artifacts are restricted by repository access while the repository is private. Review retained artifacts before any owner-approved visibility change. The Trivy reports mask
 secret values (checked with a planted test key), and no gitleaks report is uploaded: findings appear only in the
 redacted job log. SARIF is not uploaded to code scanning, because that adds a check run and needs a write
 permission.

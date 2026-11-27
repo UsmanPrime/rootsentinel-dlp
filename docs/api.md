@@ -179,6 +179,36 @@ only a route that uses the client key (sign-in) advances the `unidentified` coun
 
 ## Audit transparency log
 
+### ECS audit export
+
+Administrators can call `POST /api/v1/audit/export?after=0&limit=100`
+with their session cookie, CSRF header and same-origin request. The response
+is a no-store attachment with one ECS 9.5.0 JSON document per line
+(`application/x-ndjson`). `after` is exclusive and `through` is inclusive.
+Omit `through` on the first request to capture the current audit watermark.
+For each continuation, use `X-Audit-Next-After` as `after` and the original
+`X-Audit-Through` as `through`. An absent next cursor means the range is
+complete. Visitor rows are excluded before paging, so sequence gaps are normal.
+
+The gateway verifies the audit chain and commits `AUDIT_ECS_EXPORTED` before
+returning the page. Each download permits up to 100 records and 32 KiB.
+The worker accepts one export at a time and returns 429 when that slot is
+busy. The newly committed export event is beyond the captured watermark.
+
+Each projected record carries `@timestamp`, `ecs.version`, `event.kind`
+(`event`), `event.dataset` (`rootsentinel.audit`), `event.action`, and the
+integer `event.sequence`. `decision_blocked` is an enforcement action and
+carries no outcome field. The projection omits visitor events, identifiers,
+raw event bodies, file metadata, audit MACs and key data. It cannot be used
+to verify the cryptographic audit chain independently. Use the audit proof
+and checkpoint workflows for that purpose.
+
+The deliberate synthetic encoded-file case is a teaching analogy for
+[MITRE ATT&CK T1027.013](https://attack.mitre.org/techniques/T1027/013/).
+The gateway observes content and decisions within its transfer path.
+Ordinary events carry no ATT&CK labels, attacker intent, destination claim
+or confirmation of exfiltration.
+
 The transparency routes are readable by the roles that can read the audit events (ADMIN and ANALYST); EMPLOYEE
 gets 403, an anonymous caller 401. Signing on request is ADMIN only and needs the CSRF token like every other
 mutation. All values are lowercase hex except `tree_size`, `leaf_index`, `first` and `second`.

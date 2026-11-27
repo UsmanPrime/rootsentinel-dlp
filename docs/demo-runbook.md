@@ -1,5 +1,34 @@
 # Demo runbook: the grading window
 
+## Prepare policy v5 and receipts
+
+1. Verify the release commit and that database migration `0009` has applied.
+   Inspect each current protected version for complete Winnowing evidence.
+2. For each incomplete version, backfill from the original file through
+   Protected Assets. Confirm the version and digest match. Keep the existing
+   policy active if an asset owner cannot provide the original bytes.
+3. In Policies, create a version explicitly selecting `rs-policy-v5`.
+   Confirm the fixed, FastCDC and Winnowing thresholds and partial-block
+   setting before saving. Verify the active rule set and resubmit a synthetic
+   transfer to demonstrate it. To revert, create an audited v4 policy with
+   the intended settings and re-evaluate pending transfers.
+4. The owner provisions an independent receipt HMAC keyring. From `backend`
+   invoke `python -m app.audit_keys init-receipts <absolute-private-path>`
+   with the project environment. Keep the file outside the checkout with
+   operator and service-account access only. Set
+   `ROOTSENTINEL_RECEIPT_KEY_FILE` locally or provision the private hosted
+   secret file `receipt-keys.json` and restart the worker.
+5. On a synthetic transfer, exercise receipt download and verification.
+   Keep a protected backup. For rotation use `rotate-receipts` with the same
+   private keyring and retain older keys while issued receipts must verify.
+   See the [receipt key lifecycle](transfer-spec.md#receipt-key-operations).
+
+Open Evaluation to compare policies and profiles, then show the separate
+audit tamper check. To show the ECS projection, sign in as ADMIN and open
+the Integrity Explorer's Audit log tab. Download one page and point out the
+projected fields and the sequence watermark. Keep release, receipt, and
+audit permissions visible in the walkthrough.
+
 Graders may open the hosted application at any time from 29 November to 20 December. This page is the short list of what
 keeps it reachable in that time. The reasons and the numbers are in [deployment](deployment.md#hosting-budget).
 

@@ -19,6 +19,7 @@ and native HTML components avoid a framework migration or a charting runtime.
 | `/policies` | Active policy and immutable history | All read active; ADMIN changes; history privileged |
 | `/canaries` | Canary tokens: list, create (token and decoy shown once, copy, decoy download), revoke with confirmation | ADMIN/ANALYST read; ADMIN create and revoke; denied to visitors |
 | `/guide` | Explicit synthetic operations and educational links | Role-aware; full guided setup requires ADMIN |
+| `/evaluation` | Bundled synthetic detection, timing and audit tamper results | All authenticated roles and synthetic visitors |
 
 Any other path inside the workspace shows a "Page not found" state with a link to the
 overview. Route protection improves navigation; the backend independently enforces
@@ -110,13 +111,13 @@ responsive layout) and `components.css`.
 
 | Token | Value / purpose |
 |---|---|
-| Surfaces | `--background` `#0c1118`, `--surface-sunken` `#0f1721`, `--surface` `#131c27`, `--surface-raised` `#1d2a39` |
-| Text | `--text` `#e9f2fa`, `--text-soft` `#c9d7e5`, `--muted` `#a5b4c6` |
-| Borders | `--border` `#2b3a4c`, `--border-strong` `#42556b` |
-| Accent / focus | `--accent` `#63dfc9` / `--focus` `#91ecde` |
-| Status | `--allow` `#63cbb9`, `--block` `#ffaaaa`, `--warning` `#f0cb88`, `--info` `#9cc5ff` |
+| Navigation and sign-in | Obsidian `#070C12`, midnight `#0B2031`, ocean `#17465E`, champagne gold `#C39A59` |
+| Workspace surfaces | Cloud `#F4F6F8` and white `#FFFFFF` |
+| Text | `--text` `#0b2031`, `--text-soft` `#284658`, `--muted` `#476172` |
+| Accent and focus | `--accent` `#17465e` and `--focus` `#165b83` |
+| Status | `--allow` `#146452`, `--block` `#9b3341`, `--warning` `#755422`, `--info` `#235477` |
 | Type scale | 11, 12, 14, 16 and 20 px (`--text-xs` to `--text-xl`) |
-| Radius | 6 px controls, 10 px panels |
+| Radius | 8 px compact surfaces, 14 px panels |
 | Elevation | Two levels (`--elevation-1`, `--elevation-2`) |
 | Spacing | 8 px base (`--space`) |
 | Motion | 140 ms feedback; `prefers-reduced-motion` honored |
@@ -126,6 +127,9 @@ responsive layout) and `components.css`.
 The font stack names locally installed fonts only, so the page makes no external font
 request. Status always includes readable text and an icon, never color alone. Charts
 have numeric labels and tables. Hashes wrap and have explicitly labeled copy controls.
+The sign-in shield uses local SVG planes with CSS perspective. Proof highlights,
+fingerprint evidence and transfer progress use CSS motion driven by visible state.
+Reduced motion disables the floating shield and minimizes interface motion.
 Tables and tree canvases may scroll inside their labeled regions without expanding the
 page. Native modal dialogs include explicit Tab wrapping, Escape dismissal and trigger
 focus restoration. Focus is moved to main content on route changes. Loading reflects

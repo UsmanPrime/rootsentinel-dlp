@@ -7,7 +7,7 @@ title = "RootSentinel DLP gitleaks configuration"
 useDefault = true
 
 [[allowlists]]
-description = "Reason: the visitor-mode synthetic canary token and its stored hash are public test data (docs/canary-tokens.md), registered on the hosted demo so visitors can watch the rule work; they open nothing. Both values are allowed only in the five files that carry them. Review: 2026-12-15"
+description = "Reason: the visitor-mode synthetic canary token and its stored hash are public test data (docs/canary-tokens.md). They confer no access and are allowed only in the five existing paths. Review: 2026-12-20"
 condition = "AND"
 targetRules = ["generic-api-key"]
 paths = [
