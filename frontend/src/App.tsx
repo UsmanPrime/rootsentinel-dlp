@@ -27,6 +27,8 @@ import {
   Boxes,
   ChevronRight,
   CircleHelp,
+  Eye,
+  EyeOff,
   Fingerprint,
   GitBranch,
   LayoutDashboard,
@@ -201,6 +203,7 @@ function Login() {
   const location = useLocation();
   const environment = useEnvironment();
   const visitorAction = useAction();
+  const [passwordVisible, setPasswordVisible] = useState(false);
   if (session.auth) return <Navigate to="/" replace />;
   function exploreAsVisitor() {
     void visitorAction
@@ -327,19 +330,36 @@ function Login() {
                 required
               />
             </label>
-            <label>
-              Password
-              <input
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                maxLength={128}
-                required
-              />
-            </label>
+            <div className="login-password">
+              <label htmlFor="login-password">Password</label>
+              <div className="login-password-field">
+                <input
+                  id="login-password"
+                  name="password"
+                  type={passwordVisible ? "text" : "password"}
+                  autoComplete="current-password"
+                  maxLength={128}
+                  required
+                />
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Show password"
+                  aria-pressed={passwordVisible}
+                  aria-controls="login-password"
+                  onClick={() => setPasswordVisible((visible) => !visible)}
+                >
+                  {passwordVisible ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+            </div>
             <button className="button primary full" disabled={action.busy}>
               {action.busy ? "Signing in…" : "Sign in"}
-              <ArrowRight size={16} />
+              {action.busy ? (
+                <span className="loader" aria-hidden="true" />
+              ) : (
+                <ArrowRight size={16} />
+              )}
             </button>
           </form>
           {environment.visitorMode && (
@@ -361,8 +381,10 @@ function Login() {
           <div className="login-note">
             <Shield size={17} />
             <p>
-              Session credentials stay in a secure server-managed cookie. Public
-              demonstration access is not enabled.
+              Session credentials stay in a secure server-managed cookie.{" "}
+              {environment.visitorMode
+                ? "Visitor sessions use synthetic fixtures."
+                : "Public demonstration access is not enabled."}
             </p>
           </div>
           <a
