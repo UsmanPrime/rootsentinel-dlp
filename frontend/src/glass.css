@@ -117,7 +117,7 @@
 .login-card {
   color-scheme: dark;
   max-width: 500px;
-  padding: clamp(24px, 4vw, 46px);
+  padding: clamp(1rem, 3.5dvh, 2.875rem);
   border-radius: 28px;
   border: 1px solid #cae0ee56;
   border-top-color: #dfc99d9c;
@@ -149,15 +149,24 @@
   color: var(--white);
   font-weight: 640;
   line-height: 1.1;
-  margin: 12px 0 15px;
+  margin: 0.25rem 0 0.5rem;
 }
 .login-card > p {
   font-size: 14px;
   line-height: 1.55;
-  margin: 8px 0;
+  margin: 0.375rem 0;
 }
 .login-card form {
-  margin-top: 26px;
+  gap: var(--login-gap);
+  margin-top: var(--login-gap);
+}
+.login-card .visitor-entry {
+  margin-top: var(--login-gap);
+  padding-top: var(--login-gap);
+}
+.login-card .visitor-entry p {
+  margin-bottom: 0.5rem;
+  line-height: 1.5;
 }
 .login-card label {
   color: var(--text-soft);
@@ -265,12 +274,17 @@
 .login-note {
   color: var(--muted);
   align-items: center;
+  margin-top: var(--login-gap);
+  padding-top: var(--login-gap);
 }
 .login-note svg {
   color: var(--metal-light);
+  flex: none;
 }
 .login-note p {
   font-size: 12px;
+  line-height: 1.5;
+  margin: 0;
 }
 .login-card > .text-link {
   color: var(--metal-light);
@@ -735,20 +749,31 @@ dialog::backdrop {
     min-width: 44px;
   }
 }
-@media (max-width: 900px) {
-  .login-access {
-    padding: 24px;
+@media (max-height: 52rem) {
+  .login-page {
+    --login-inset: clamp(1rem, 2.3dvh, 1.375rem);
+  }
+  .login-card {
+    padding-block: var(--login-inset);
+  }
+  .login-card .notice,
+  .login-card .visitor-ended {
+    margin-block: var(--login-gap);
+    padding-block: 0.5rem;
+  }
+  .login-card .notice p {
+    margin-block: 0;
   }
 }
 @media (max-width: 600px) {
-  .login-story {
-    padding: 20px 24px 4px;
+  .login-page {
+    --login-inset: clamp(0.75rem, 1.6dvh, 1rem);
+    --login-gap: 0.625rem;
   }
   .login-intro {
-    grid-template-columns: minmax(0, 1fr) 96px;
+    grid-template-columns: minmax(0, 1fr) clamp(4rem, 23vw, 6rem);
     align-items: center;
-    gap: 12px;
-    padding: 18px 0 0;
+    gap: var(--login-gap);
   }
   .login-caption {
     grid-column: 1;
@@ -758,17 +783,13 @@ dialog::backdrop {
     font-size: clamp(26px, 7vw, 35px);
   }
   .login-intro .emblem-stage {
+    --emblem-size: 5.75rem;
     grid-column: 2;
     grid-row: 1;
-    min-height: 102px;
-  }
-  .login-intro .emblem-object {
-    width: 92px;
-  }
-  .login-access {
-    padding: 14px 16px 32px;
+    min-height: clamp(4.5rem, 25vw, 6.375rem);
   }
   .login-card {
+    padding: 1rem;
     border-radius: 22px;
   }
   .login-card input {
