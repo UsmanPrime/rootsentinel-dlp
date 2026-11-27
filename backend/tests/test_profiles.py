@@ -19,7 +19,7 @@ from app.errors import DomainError, Indeterminate
 from app.gateway_models import AuditEvent, Incident
 from app.intake import FrozenInput
 from app.models import Asset, AssetCdcChunk, AssetChunk, AssetVersion, PolicyVersion, RegistryRevision, RegistryState, ScanEvaluation
-from app.policy import (DEFAULT_CDC_THRESHOLD, RULE_SET_V1, RULE_SET_V2, RULE_SETS, active_policy, change_policy,
+from app.policy import (DEFAULT_CDC_THRESHOLD, RULE_SET_V1, RULE_SET_V2, RULE_SET_V3, RULE_SET_V4, RULE_SETS, active_policy, change_policy,
                         evaluate, policy_view, profiles_for)
 from app.registry import add_missing_profiles, register, retire, version_view
 from app.scans import get_scan, run_scan
@@ -75,7 +75,7 @@ def matched(result, profile_id):
 
 # ---------------------------------------------------------------------------------------------- the registry
 def test_the_registry_lists_the_fixed_profile_first_and_refuses_replacement():
-    assert [p.id for p in profiles.registered()] == [FIXED, CDC]
+    assert [p.id for p in profiles.registered()] == [FIXED, CDC, profiles.WINNOWING_ID]
     assert profiles.get(FIXED) is profiles.FIXED and profiles.get(CDC) is profiles.CDC
     assert profiles.FIXED.fingerprint is fingerprint_bytes and profiles.CDC.fingerprint is cdc_chunks
     with pytest.raises(ValueError, match="never replaced"):
@@ -87,7 +87,8 @@ def test_the_registry_lists_the_fixed_profile_first_and_refuses_replacement():
 
 
 def test_published_parameters():
-    fixed, content = (p.view() for p in profiles.registered())
+    fixed, content, winnowing = (p.view() for p in profiles.registered())
+    assert winnowing.parameters["guarantee_bytes"] == 383
     assert (fixed.id, fixed.version, fixed.parameters) == (FIXED, 1, {"chunk_size": 1024, "chunk_hash": "SHA-256"})
     assert (content.id, content.version) == (CDC, 1)
     assert content.parameters == {
@@ -122,7 +123,7 @@ def test_a_new_version_is_fingerprinted_with_every_profile_and_fixed_rows_are_as
         rows = s.scalars(select(AssetCdcChunk).where(AssetCdcChunk.version_id == version.id).order_by(AssetCdcChunk.offset)).all()
         assert [(c.offset, c.length, c.sha256) for c in rows] == [(c.offset, c.length, c.sha256) for c in cdc_chunks(data)]
         assert sum(c.length for c in rows) == len(data)
-    assert [p.model_dump() for p in version.profiles] == [
+    assert [p.model_dump() for p in version.profiles[:2]] == [
         {"profile_id": FIXED, "fingerprinted": True, "chunk_count": 9},
         {"profile_id": CDC, "fingerprinted": True, "chunk_count": 4}]
     assert version.manifest.profile_id == FIXED and [c.model_dump() for c in version.chunks] == [c.to_dict() for c in fp.chunks]
@@ -143,7 +144,8 @@ def test_a_version_without_cdc_rows_reports_it_and_can_be_completed_only_from_th
     with monkeypatch.context() as before:      # a version registered before the profile existed
         before.setattr(profiles, "store_additional", lambda *_: None)
         version = add(system, "Old", data)
-    assert [(p.profile_id, p.fingerprinted, p.chunk_count) for p in version.profiles] == [(FIXED, True, 7), (CDC, False, 0)]
+    assert [(p.profile_id, p.fingerprinted, p.chunk_count) for p in version.profiles] == [
+        (FIXED, True, 7), (CDC, False, 0), (profiles.WINNOWING_ID, False, 0)]
     with db.transaction() as s:
         with pytest.raises(DomainError, match="FORBIDDEN|ROLE"):
             add_missing_profiles(s, actors["analyst"], version.asset_id, data)
@@ -159,7 +161,8 @@ def test_a_version_without_cdc_rows_reports_it_and_can_be_completed_only_from_th
         assert [r.action for r in s.scalars(select(RegistryRevision).order_by(RegistryRevision.number))] == ["REGISTER", "PROFILE_ADDED"]
         after = version_view(s, version.asset_id, version.id)
         assert after.model_dump(exclude={"profiles"}) == version.model_dump(exclude={"profiles"})   # nothing else changed
-        assert [(p.profile_id, p.fingerprinted, p.chunk_count) for p in after.profiles] == [(FIXED, True, 7), (CDC, True, 4)]
+        assert [(p.profile_id, p.fingerprinted, p.chunk_count) for p in after.profiles[:2]] == [(FIXED, True, 7), (CDC, True, 4)]
+        assert after.profiles[2].fingerprinted
 
 
 def test_a_retired_asset_is_not_completed(system, monkeypatch):
@@ -463,8 +466,10 @@ def test_rule_set_v2_evaluation(view, rules, expected):
 
 
 def test_rule_sets_name_their_profiles():
-    assert RULE_SETS == {RULE_SET_V1: (FIXED,), RULE_SET_V2: (FIXED, CDC)}
-    assert profiles_for(RULE_SET_V1) == (FIXED,) and profiles_for(RULE_SET_V2) == (FIXED, CDC)
+    assert RULE_SETS == {RULE_SET_V1: (FIXED,), RULE_SET_V2: (FIXED, CDC), RULE_SET_V3: (FIXED, CDC),
+                         RULE_SET_V4: (FIXED, CDC), "rs-policy-v5": (FIXED, CDC, profiles.WINNOWING_ID)}
+    assert profiles_for(RULE_SET_V1) == (FIXED,) and profiles_for(RULE_SET_V2) == (FIXED, CDC) and profiles_for(RULE_SET_V3) == (FIXED, CDC)
+    assert profiles_for(RULE_SET_V4) == (FIXED, CDC)
     with pytest.raises(Indeterminate, match="POLICY_UNAVAILABLE"):
         profiles_for("rs-policy-v9")
 
@@ -524,11 +529,11 @@ def activate_over_http(client):
 def test_api_registration_policy_scan_and_blocked_transfer(client, login):
     login(client)
     listed = client.get("/api/v1/detection/profiles")
-    assert listed.status_code == 200 and [p["id"] for p in listed.json()] == [FIXED, CDC]
+    assert listed.status_code == 200 and [p["id"] for p in listed.json()] == [FIXED, CDC, profiles.WINNOWING_ID]
     assert listed.json()[1]["parameters"]["gear_table_sha256"].startswith("6a80b73d")
     data = PROTECTED_FILES["protected/auth/token_vault.py"]
     version = client.post("/api/v1/assets?label=Token vault", content=data, headers=OCTET).json()
-    assert version["profiles"] == [{"profile_id": FIXED, "fingerprinted": True, "chunk_count": 9},
+    assert version["profiles"][:2] == [{"profile_id": FIXED, "fingerprinted": True, "chunk_count": 9},
                                    {"profile_id": CDC, "fingerprinted": True, "chunk_count": 4}]
     summaries = client.get(f"/api/v1/assets/{version['asset_id']}/versions").json()
     assert summaries[0]["profiles"] == version["profiles"]
@@ -589,14 +594,16 @@ def run_bootstrap(system, monkeypatch, tmp_path, capsys):
     return capsys.readouterr().out
 
 
-def test_bootstrap_seeds_both_profiles_and_activates_rule_set_v2_once(system, monkeypatch, tmp_path, capsys):
+def test_bootstrap_seeds_both_profiles_and_activates_rule_sets_v2_v3_and_v4_once(system, monkeypatch, tmp_path, capsys):
     _, db, actors, _ = system
     out = run_bootstrap(system, monkeypatch, tmp_path, capsys)
     assert "assets: seeded=2 existing=0" in out and "missing fingerprints=0" in out and "rule set rs-policy-v2 activated" in out
+    assert "rule set rs-policy-v3 activated" in out and "rule set rs-policy-v4 activated" in out
     with db.transaction() as s:
         policy = active_policy(s, s.get(RegistryState, 1))
         system_user = s.scalar(select(bootstrap.User).where(bootstrap.User.username == bootstrap.SYSTEM_USERNAME))
-        assert (policy.number, policy.rule_set, policy.cdc_threshold, policy.threshold, policy.actor_id) == (2, RULE_SET_V2, 2048, 1024, system_user.id)
+        # A fresh deployment ends on policy 4: the migration wrote 1, bootstrap wrote 2 (v2), 3 (v3) and then 4 (v4), keeping the thresholds.
+        assert (policy.number, policy.rule_set, policy.cdc_threshold, policy.threshold, policy.actor_id) == (4, RULE_SET_V4, 2048, 1024, system_user.id)
         counts = {label: len(s.scalars(select(AssetCdcChunk).join(AssetVersion, AssetCdcChunk.version_id == AssetVersion.id)
                                        .join(Asset, AssetVersion.asset_id == Asset.id).where(Asset.label == label)).all())
                   for label in bootstrap.SEEDS}
@@ -609,9 +616,10 @@ def test_bootstrap_seeds_both_profiles_and_activates_rule_set_v2_once(system, mo
     use_rule_set(system, RULE_SET_V1)
     out = run_bootstrap(system, monkeypatch, tmp_path, capsys)
     assert "assets: seeded=0 existing=2" in out and "missing fingerprints=0" in out and "rule set rs-policy-v2 not changed" in out
+    assert "rule set rs-policy-v3 not changed" in out and "rule set rs-policy-v4 not changed" in out
     with db.transaction() as s:
         assert active_policy(s, s.get(RegistryState, 1)).rule_set == RULE_SET_V1
-        assert len(s.scalars(select(PolicyVersion)).all()) == 3
+        assert len(s.scalars(select(PolicyVersion)).all()) == 5
 
 
 def test_bootstrap_rebuilds_a_seed_registered_before_the_profile_existed(system, monkeypatch, tmp_path, capsys):
@@ -620,14 +628,15 @@ def test_bootstrap_rebuilds_a_seed_registered_before_the_profile_existed(system,
         before.setattr(profiles, "store_additional", lambda *_: None)
         old = add(system, "synthetic-protected-sample", protected_sample())
     out = run_bootstrap(system, monkeypatch, tmp_path, capsys)
-    assert "assets: seeded=1 existing=1" in out and "missing fingerprints=1" in out and "rule set rs-policy-v2 activated" in out
+    assert "assets: seeded=1 existing=1" in out and "missing fingerprints=1" in out and "rule set rs-policy-v2 activated" in out and "rule set rs-policy-v3 activated" in out
+    assert "rule set rs-policy-v4 activated" in out
     with db.transaction() as s:
         rows = s.scalars(select(AssetCdcChunk).where(AssetCdcChunk.version_id == old.id)).all()
         assert [(r.offset, r.length, r.sha256) for r in rows] == [(0, 2560, sha256(protected_sample()).hexdigest())]
         assert s.get(AssetVersion, old.id).registry_revision == 1                        # the version row is untouched
         assert [r.action for r in s.scalars(select(RegistryRevision).order_by(RegistryRevision.number))] == ["REGISTER", "REGISTER", "PROFILE_ADDED"]
         events = [json.loads(e.canonical) for e in s.scalars(select(AuditEvent).order_by(AuditEvent.sequence))]
-        assert [e["kind"] for e in events] == ["ASSET_REGISTERED", "ASSET_PROFILE_ADDED", "POLICY_CHANGED"]
+        assert [e["kind"] for e in events] == ["ASSET_REGISTERED", "ASSET_PROFILE_ADDED", "CANARY_CREATED", "POLICY_CHANGED", "POLICY_CHANGED", "POLICY_CHANGED"]
         assert events[1]["resource_id"] == old.asset_id and events[1]["details"] == {"registry_revision": 3}
         from app.audit import AuditService, KeyRing
         assert AuditService(KeyRing.load(system[0].audit_key_file), system[0].checkpoint_root).verify(s)["valid"] is True

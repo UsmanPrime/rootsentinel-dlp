@@ -3,11 +3,13 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import {
   assetEvidence,
+  canaryMatches,
   CDC_PROFILE,
   comparison,
   FIXED_PROFILE,
   profileEvidence,
   VerdictExplanation,
+  WINNOWING_PROFILE,
 } from "./Verdict";
 import type { PolicyView, ScanView } from "../lib/contracts";
 import { SessionProvider } from "../lib/session";
@@ -75,6 +77,47 @@ const policyV2: PolicyView = {
   rule_set: "rs-policy-v2",
   cdc_threshold: 2048,
 };
+
+it("shows the distinct fingerprint rule and treats incomplete evaluation as unavailable", () => {
+  const winnowed: ScanView = {
+    ...shifted,
+    decision: { ...shifted.decision, reason: "WINNOWING_THRESHOLD_MET" },
+    detection: {
+      ...shifted.detection,
+      profiles: [
+        {
+          profile_id: WINNOWING_PROFILE,
+          chunk_count: 9,
+          matches: [
+            {
+              ...shifted.detection.profiles![1].matches[0],
+              matched_bytes: 2100,
+              matched_chunks: 4,
+              distinct_fingerprints: 4,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  expect(assetEvidence(winnowed)[0].rows[0].matched_chunks).toBe(4);
+  expect(comparison(winnowed, undefined)).toContain(
+    "both winnowing requirements",
+  );
+  expect(
+    comparison(
+      {
+        ...winnowed,
+        decision: {
+          outcome: "INDETERMINATE",
+          reason: "WINNOWING_LIMIT",
+          qualifying_versions: [],
+        },
+      },
+      undefined,
+    ),
+  ).toContain("Release is unavailable");
+});
 
 const legacy: ScanView = {
   ...shifted,
@@ -255,5 +298,97 @@ describe("the Why this decision panel", () => {
     expect(text).toContain("Content-defined chunks were not evaluated");
     expect(text).toContain("2 of 9 blocks");
     expect(text).not.toContain("of 4 chunks");
+  });
+});
+
+describe("canary token decisions", () => {
+  const CANARY = "rs-canary-v1";
+  const canaryScan = (matches: boolean): ScanView => ({
+    ...shifted,
+    policy_id: "p3",
+    decision: {
+      outcome: matches ? "BLOCK" : "ALLOW",
+      reason: matches ? "CANARY_TOKEN_MATCHED" : "NO_QUALIFYING_MATCH",
+      qualifying_versions: [],
+    },
+    detection: {
+      ...shifted.detection,
+      profiles: [
+        ...(shifted.detection.profiles ?? []),
+        {
+          profile_id: CANARY,
+          chunk_count: 1,
+          matches: matches
+            ? [
+                {
+                  asset_id: "c1c1c1c1-0000-4000-8000-000000000001",
+                  version_id: "c1c1c1c1-0000-4000-8000-000000000001",
+                  matched_bytes: 62,
+                  matched_chunks: 2,
+                  coverage: { numerator: 62, denominator: 8503 },
+                  intervals: [
+                    [10, 41],
+                    [100, 131],
+                  ],
+                },
+              ]
+            : [],
+        },
+      ],
+    },
+  });
+  it("never treats a canary as a protected asset", () => {
+    expect(assetEvidence(canaryScan(true)).map((e) => e.asset_id)).toEqual([
+      "a1",
+    ]);
+    expect(canaryMatches(canaryScan(true))).toHaveLength(1);
+    expect(canaryMatches(canaryScan(false))).toEqual([]);
+    expect(canaryMatches(legacy)).toEqual([]);
+  });
+  it("states that thresholds do not apply", () => {
+    expect(comparison(canaryScan(true), policyV2)).toBe(
+      "A registered canary token was found, so thresholds do not apply.",
+    );
+  });
+  it("shows the canary reason clearly and never a token", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify(
+              String(url).endsWith("/policies/active")
+                ? {
+                    ...policyV2,
+                    id: "p3",
+                    number: 3,
+                    rule_set: "rs-policy-v3",
+                  }
+                : {
+                    user: { id: "u", username: "a", role: "ANALYST" },
+                    csrf_token: "c",
+                  },
+            ),
+            { headers: { "Content-Type": "application/json" } },
+          ),
+        ),
+      ),
+    );
+    render(
+      <SessionProvider>
+        <MemoryRouter>
+          <VerdictExplanation scan={canaryScan(true)} privileged />
+        </MemoryRouter>
+      </SessionProvider>,
+    );
+    await waitFor(() =>
+      expect(document.body.textContent).toContain("rule set rs-policy-v3"),
+    );
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("BLOCK Canary token found");
+    expect(text).toContain("always blocked, whatever the thresholds");
+    expect(text).toContain("canary c1c1c1c1 found 2 times");
+    expect(text).toContain("never the token");
+    expect(text).not.toContain("RSC1-");
   });
 });

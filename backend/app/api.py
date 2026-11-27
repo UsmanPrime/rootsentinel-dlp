@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 import ipaddress
 import logging
+import threading
 from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -12,7 +13,7 @@ from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response, Se
 from fastapi.security import APIKeyCookie
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -24,20 +25,25 @@ from .db import Database
 from .errors import DomainError
 from .intake import receive_snapshot
 from .config import VISITOR_ABSOLUTE_SECONDS
-from .models import Asset, AssetVersion, PolicyDecision, PolicyVersion, RegistryState, ScanEvaluation
+from .models import Asset, AssetVersion, PolicyDecision, PolicyVersion, RegistryState, ScanEvaluation, SessionRecord, User
+from .gateway_models import AuditHead, Transfer
+from . import feed
+from .feed_api import install_feed_routes
 from .visitors import LOG as VISITOR_LOG, VisitorService, visitor_user_ids
 from .policy import active_policy, change_policy, policy_view
-from .registry import asset_view, manifest_for, register, retire, version_fingerprint, version_view
-from .scans import get_scan, run_scan
+from .registry import (add_missing_profiles, asset_view, bound_lock_wait, is_lock_timeout, lock_state,
+                       manifest_for, register, retire, version_fingerprint, version_view)
+from .scans import get_scan, needs_winnowing, predecode, run_scan
 from .schemas import (
     AssetPage, AssetView, AuthView, ErrorView, IntegrityInput, IntegrityView, Label,
     LoginInput, PolicyInput, PolicyPage, PolicyView, ProfileView, ProofView, ScanPage, ScanSummary,
     ScanView, UserView, VersionView, VersionSummary,
 )
-from . import profiles
+from . import profiles, winnowing_eval
 from .settings import Settings
 from .transfers import Gateway
 from .gateway_api import install_routes
+from .canary_api import install_canary_routes
 from .presentation import install_presentation
 from .static_site import install_static
 
@@ -50,12 +56,31 @@ RAW_BODY = {"requestBody": {"required": True, "content": {"application/octet-str
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
        "font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
        "object-src 'none'")
+
+
+def websocket_origin(origin):
+    """The live feed's own origin: wss://host for an https origin, ws://host:port for a loopback http one."""
+    parts = urlsplit(origin)
+    return ("wss://" if parts.scheme == "https" else "ws://") + parts.netloc
+
+
+def csp_for(settings):
+    """CSP with the exact WebSocket origin added to connect-src. 'self' covers it in CSP3, but not in every browser."""
+    return CSP.replace("connect-src 'self';", f"connect-src 'self' {websocket_origin(settings.origin)};")
 MANAGED_HEADERS = {b"cache-control", b"x-content-type-options", b"referrer-policy", b"x-frame-options",
                    b"strict-transport-security", b"content-security-policy", b"content-security-policy-report-only"}
 
 
+# A capacity refusal says when to try again. These codes are refusals made before any work was done (no audit event, no
+# visitor submission): the intake slots are taken, or the registry lock could not be had within LOCK_WAIT_MS.
+RETRY_AFTER_SECONDS = "5"
+CAPACITY_CODES = frozenset({"SCAN_CAPACITY", "TRANSFER_CAPACITY"})
+
+
 def error_response(code, status):
-    return JSONResponse({"error": {"code": code, "outcome": "INDETERMINATE", "release_authorized": False}}, status_code=status)
+    headers = {"Retry-After": RETRY_AFTER_SECONDS} if code in CAPACITY_CODES and status == 503 else None
+    return JSONResponse({"error": {"code": code, "outcome": "INDETERMINATE", "release_authorized": False}}, status_code=status,
+                        headers=headers)
 
 
 def forwarded_client(headers, hops):
@@ -92,6 +117,22 @@ if not MEMORY_LOG.handlers:
     _memory_handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
     MEMORY_LOG.addHandler(_memory_handler)
 MEMORY_LOG.setLevel(logging.INFO)
+
+
+# Application lifespans that have started and not finished in this process. Each one owns a maintenance loop, so a
+# value above zero after every application has stopped means a loop is still running. The test suite's leak check reads it.
+_LIFESPANS = [0]
+_LIFESPANS_LOCK = threading.Lock()
+
+
+def running_lifespans():
+    with _LIFESPANS_LOCK:
+        return _LIFESPANS[0]
+
+
+def _count_lifespan(step):
+    with _LIFESPANS_LOCK:
+        _LIFESPANS[0] += step
 
 
 def peak_memory_kib(status_path="/proc/self/status"):
@@ -165,6 +206,7 @@ class RequestGuard:
     def __init__(self, app, settings):
         self.app, self.settings = app, settings
         self.permitted = frozenset({urlsplit(settings.origin).netloc, "127.0.0.1:8000", "localhost:8000", *settings.extra_hosts})
+        self.csp = csp_for(settings).encode("ascii")
         # Requests on a route that uses the client key (CLIENT_KEY_ROUTES) without a valid client header.
         self.unidentified = 0
         # Health probes come from the hosting platform itself, not through the edge, so they carry no client
@@ -182,7 +224,7 @@ class RequestGuard:
         if scope["path"] == "/health":
             self.health_without_client += 1
             return None
-        if (scope["method"], scope["path"]) in CLIENT_KEY_ROUTES:
+        if (scope.get("method"), scope["path"]) in CLIENT_KEY_ROUTES:
             # Counted only where the key is used. The line carries a fixed classification, never a raw value,
             # and is written at 1, 10, 100, ... so a flood cannot flood the log.
             self.unidentified += 1
@@ -193,9 +235,31 @@ class RequestGuard:
         # socket peer; only the routes above count it.
         return UNIDENTIFIED_CLIENT
 
+    async def guard_websocket(self, scope, receive, send):
+        """A WebSocket handshake passes the same Host, mode and client checks as HTTP, plus an exact Origin match
+        (a missing Origin is refused). A refusal closes before accept, so the endpoint never runs and no data is sent."""
+        headers = dict(scope["headers"])
+        origin = headers.get(b"origin")
+        refused = (headers.get(b"host", b"").decode("latin1") not in self.permitted
+                   or self.settings.mode != "local"
+                   or origin is None or origin.decode("latin1") != self.settings.origin)
+        if refused:
+            message = await receive()
+            if message["type"] == "websocket.connect":
+                await send({"type": "websocket.close", "code": feed.FORBIDDEN, "reason": ""})
+            return
+        forwarded = self.identify(scope)
+        if forwarded is not None:
+            scope = {**scope, "client": (forwarded, 0)}
+        await self.app(scope, receive, send)
+
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        if scope["type"] == "lifespan":
             return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            return await self.guard_websocket(scope, receive, send)
+        if scope["type"] != "http":
+            return                                # no other scope type is served
         headers = dict(scope["headers"])
         host = headers.get(b"host", b"").decode("latin1")
         failure = None
@@ -234,7 +298,7 @@ class RequestGuard:
                 started = True
                 added = [(b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
                          (b"referrer-policy", b"no-referrer"), (b"x-frame-options", b"DENY"),
-                         (b"content-security-policy", CSP.encode("ascii"))]
+                         (b"content-security-policy", self.csp)]
                 if self.settings.hosted:
                     added += [(b"strict-transport-security", b"max-age=31536000")]
                 message["headers"] = [(k, v) for k, v in message.get("headers", []) if k.lower() not in MANAGED_HEADERS] + added
@@ -258,9 +322,21 @@ def create_app(settings: Settings | None = None):
     gateway = Gateway(db, settings)
     visitors = VisitorService(db, settings, gateway.audit)
     auth.visitors, gateway.visitors = visitors, visitors
+    hub = feed.FeedHub()
+    gateway.audit.feed, auth.feed = hub, hub
+    feed.install(db.sessions, hub)
 
     @asynccontextmanager
     async def lifespan(app):
+        _count_lifespan(1)
+        try:
+            async with serving(app):
+                yield
+        finally:
+            _count_lifespan(-1)
+
+    @asynccontextmanager
+    async def serving(app):
         # Refuse to serve with an uninitialized/missing registry or policy.
         with db.transaction() as s:
             state = s.get(RegistryState, 1)
@@ -276,6 +352,16 @@ def create_app(settings: Settings | None = None):
             gateway.recover(restart=True)
         else:
             gateway.load_due()
+        # The live feed starts from the stored head, with the visitor accounts that can still produce events (an open
+        # session or a pending transfer). Startup reads only; an idle process reads nothing for the feed afterwards.
+        with db.transaction() as s:
+            head = s.get(AuditHead, 1)
+            for identifier in s.scalars(select(User.id).where(User.role == "VISITOR", or_(
+                    User.id.in_(select(SessionRecord.user_id)),
+                    User.id.in_(select(Transfer.actor_id).where(Transfer.state.in_(["SCANNING", "ALLOWED", "RELEASE_STARTED"])))))
+                    .limit(feed.VISITOR_IDS_MAX)):
+                hub.visitors.add(identifier)
+        hub.attach(asyncio.get_running_loop(), head.sequence if head else 0)
         log_peak_memory("at startup")
 
         async def maintenance():
@@ -295,6 +381,8 @@ def create_app(settings: Settings | None = None):
         try:
             yield
         finally:
+            # Feed connections close with GOING_AWAY before the lifespan counts as finished (bounded wait).
+            await hub.shutdown()
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
@@ -306,7 +394,7 @@ def create_app(settings: Settings | None = None):
         description="Local authenticated detection and single-use verified transfer gateway.",
         responses={code: {"model": ErrorView} for code in (400, 401, 403, 404, 409, 413, 415, 422, 429, 503)})
     app.state.db, app.state.auth, app.state.settings = db, auth, settings
-    app.state.gateway, app.state.visitors = gateway, visitors
+    app.state.gateway, app.state.visitors, app.state.feed = gateway, visitors, hub
     app.state.intake_slots = anyio.CapacityLimiter(2)
     app.add_middleware(RequestGuard, settings=settings)
 
@@ -360,7 +448,10 @@ def create_app(settings: Settings | None = None):
     PageOffset = Annotated[int, Query(ge=0, le=100000)]
 
     @app.get("/health")
-    def health():
+    async def health():
+        # A coroutine, not a plain function: it makes no database call and does no work, so it answers on the event loop
+        # at once instead of waiting for a worker thread, which under a CPU-bound scan is the slow part (the interpreter
+        # is shared). tests/test_scan_concurrency.py measures it.
         # hosted: the server's own view (an https origin), so the interface never guesses from the hostname.
         # commit: the deployed commit id or "unknown"; max_upload_bytes: the upload cap the interface should enforce.
         return {"status": "ok", "mode": settings.mode, "release_configured": settings.mode == "local" and bool(settings.audit_key_file and settings.checkpoint_root and settings.transparency_key_file),
@@ -422,7 +513,7 @@ def create_app(settings: Settings | None = None):
         with db.transaction() as s:
             return AssetPage(items=[asset_view(a) for a in s.scalars(statement.order_by(Asset.created_at, Asset.id).offset(offset).limit(limit))], offset=offset, limit=limit)
 
-    async def intake(request, action, actor=None):
+    async def intake(request, action, actor=None, *, memory_only=False):
         if request.headers.get("content-type") != "application/octet-stream":
             raise DomainError("OCTET_STREAM_REQUIRED", 415)
         try:
@@ -431,8 +522,11 @@ def create_app(settings: Settings | None = None):
             raise DomainError("SCAN_CAPACITY", 503)
         try:
             try:
-                snapshot = await asyncio.wait_for(receive_snapshot(request.stream(), settings.paths.snapshots,
-                                                                         settings.visitor_upload_limit if actor is not None and actor.role == "VISITOR" else settings.max_upload_bytes), timeout=60)
+                upload_limit = settings.visitor_upload_limit if actor is not None and actor.role == "VISITOR" else settings.max_upload_bytes
+                stream = request.stream()
+                intake_task = (receive_snapshot(stream, settings.paths.snapshots, upload_limit, memory_only=True)
+                               if memory_only else receive_snapshot(stream, settings.paths.snapshots, upload_limit))
+                snapshot = await asyncio.wait_for(intake_task, timeout=60)
             except (ClientDisconnect, asyncio.TimeoutError):
                 raise DomainError("INCOMPLETE_UPLOAD", 400)
             length = request.headers.get("content-length")
@@ -461,6 +555,20 @@ def create_app(settings: Settings | None = None):
                 gateway.audit.append(s, "ASSET_REGISTERED", actor.id, result.asset_id, registry_revision=result.registry_revision)
                 return result
         return await intake(request, action)
+
+    @app.post("/api/v1/assets/{asset_id}/profiles", response_model=VersionView, openapi_extra=RAW_BODY)
+    async def backfill_asset_profiles(asset_id: UUID, request: Request, actor: Actor,
+                                      expected_version: Annotated[int, Query(ge=1)]):
+        actor.require("ADMIN")
+        def action(snapshot):
+            with db.transaction() as s:
+                revision = add_missing_profiles(s, actor, str(asset_id), snapshot.data, expected_version)
+                version_id = s.scalar(select(AssetVersion.id).where(
+                    AssetVersion.asset_id == str(asset_id), AssetVersion.number == expected_version))
+                if revision is not None:
+                    gateway.audit.append(s, "ASSET_PROFILE_ADDED", actor.id, str(asset_id), registry_revision=revision)
+                return version_view(s, str(asset_id), version_id)
+        return await intake(request, action, actor, memory_only=True)
 
     @app.get("/api/v1/assets/{asset_id}", response_model=AssetView)
     def asset(asset_id: UUID, actor: Actor):
@@ -538,10 +646,30 @@ def create_app(settings: Settings | None = None):
     @app.post("/api/v1/scans", response_model=ScanView, status_code=201, openapi_extra=RAW_BODY)
     async def scan(request: Request, actor: Actor, filename: Label = "candidate.bin"):
         def action(snapshot):
-            with db.transaction() as s:
-                if actor.role == "VISITOR":
-                    visitors.consume_submission(s, actor, audited=False)  # a plain scan writes no audit event
-                return run_scan(s, actor, filename, snapshot)
+            try:
+                with db.transaction() as s:
+                    if actor.role == "VISITOR":
+                        visitors.check_submission_capacity(s, actor)
+                    prepare = needs_winnowing(s)
+                decoded = predecode(snapshot)
+                prepared = winnowing_eval.prepare(snapshot.data, decoded) if prepare else None
+                for attempt in range(2):
+                    try:
+                        with db.transaction() as s:
+                            bound_lock_wait(s)
+                            if actor.role == "VISITOR":
+                                lock_state(s)
+                                visitors.consume_submission(s, actor, audited=False)
+                            return run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared)
+                    except winnowing_eval.PreparationRequired:
+                        if attempt:
+                            raise DomainError("POLICY_UNAVAILABLE", 503) from None
+                        prepared = winnowing_eval.prepare(snapshot.data, decoded)
+            except SQLAlchemyError as error:
+                if is_lock_timeout(error):
+                    # The transaction rolled back: no scan, no audit event and no visitor submission were written.
+                    raise DomainError("SCAN_CAPACITY", 503) from None
+                raise
         return await intake(request, action, actor)
 
     @app.get("/api/v1/scans", response_model=ScanPage)
@@ -564,7 +692,9 @@ def create_app(settings: Settings | None = None):
             return get_scan(s, actor, str(scan_id))
 
     install_routes(app, principal, intake)
+    install_canary_routes(app, principal)
     install_presentation(app, principal)
+    install_feed_routes(app, COOKIE)
     if settings.frontend_dir is not None:
         install_static(app, settings.frontend_dir, lambda: error_response("NOT_FOUND", 404))   # last: it is a catch-all
     return app

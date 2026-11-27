@@ -137,9 +137,8 @@ logged and never blocks the entry or the sign-in. An idle process makes no datab
 ## Limits
 
 * The per address limit resets on restart.
-* `audit_events.actor_id` is a filtering copy of the actor inside the HMAC'd payload. Verification checks that a
-  non-null column agrees with the payload; a null column (every event before migration 0006) is accepted, so a
-  post-migration event whose column was cleared would not be flagged, and would simply not appear in a visitor's view.
+* `audit_events.actor_id` is a filtering copy of the actor inside the HMAC'd payload. Since migration 0007 the column
+  must equal the payload's actor, and both verification and the database refuse a difference, a null column included.
 * A visitor's inclusion proof needs a signed head that covers the event. A head is signed at every release, at every
   64th event and on an administrator's request, so a visitor who has not released anything may see "not covered yet".
 * Visitor mode does not claim OS-wide, USB, email or clipboard protection, as nothing else in the product does.

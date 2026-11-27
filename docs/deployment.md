@@ -1,5 +1,22 @@
 # Local operation and hosted deployment
 
+## Final release prerequisites
+
+Build the locked frontend and apply the existing database migrations in the
+normal release sequence. Confirm that origin, secure cookies, audit keys and
+transparency signing are valid for the target environment. Preserve an
+independent checkpoint or witnessed head before a database or release change.
+
+To enable rule set v5, confirm migration `0009` and complete the original-byte
+profile backfill before the administrator creates a v5 policy version. Plan
+to reevaluate pending transfers after a policy change. Receipt endpoints require
+a separately provisioned private receipt keyring and a worker restart. The
+[demo runbook](demo-runbook.md) describes both procedures.
+
+The Evaluation page reads bundled results. ECS export is an on-demand
+administrator operation. Neither feature requires a scheduled task or an
+additional service. The owner publishes only after all nine checks pass.
+
 The gateway runs locally for development and the staging agent, and as a hosted presenter demo
 on Render with a Neon PostgreSQL database (see the hosted section below). The hosted demo is an
 authenticated-only configuration: there is no anonymous access. `public_demo` remains fail-closed
@@ -107,7 +124,7 @@ instruction, DS031 a file path mistaken for a secret, DS026 no `HEALTHCHECK`). A
 | `ROOTSENTINEL_EXTRA_HOSTS` | exact additional Host values (for example a custom domain), no wildcards | unset |
 | `ROOTSENTINEL_SESSION_SECONDS` | 60 to 86400 | 3600 |
 | `ROOTSENTINEL_RETENTION_SECONDS` | 1 to 900 | 900 |
-| `ROOTSENTINEL_MAX_UPLOAD_BYTES` | 1024 to 10485760 (default 10 MiB) | 1048576 (1 MiB) |
+| `ROOTSENTINEL_MAX_UPLOAD_BYTES` | 1024 to 2097152 (default 1 MiB; startup refuses a larger value) | 1048576 (1 MiB) |
 | `ROOTSENTINEL_TRANSFER_RATE_PER_MINUTE` | per account, 1 to 120 (default 30) | 10 |
 | `ROOTSENTINEL_VISITOR_MODE_ENABLED` | `true` turns on [visitor mode](visitor-mode.md); any other value or unset is off | `true` in `render.yaml` |
 | `ROOTSENTINEL_VISITOR_ENTRIES_PER_IP_HOUR`, `..._MAX_CONCURRENT`, `..._SESSIONS_PER_DAY`, `..._SCANS_PER_SESSION`, `..._UPLOAD_BYTES`, `..._AUDIT_CEILING` | visitor caps, each with a hard bound checked at startup | defaults 6, 10, 30, 3, 65536, 14000 |
@@ -176,8 +193,14 @@ subdomains) is added only when hosted. See [frontend](frontend.md#content-securi
 * Bootstrap also does two things once per database. A seed registered before the content-defined profile existed gets that
   profile's fingerprints (`profiles: seed assets given missing fingerprints=N` in the log), because only seeds have their bytes in
   the image; every other asset needs a new version. And while the migration's own policy 1 is still active, bootstrap activates
-  policy rule set `rs-policy-v2` (`policy: rule set rs-policy-v2 activated`). After that the rule set is the administrators' choice
-  on the Policies page and no restart changes it. Both steps make database calls only during startup.
+  policy rule set `rs-policy-v2` (`policy: rule set rs-policy-v2 activated`). It also registers the public synthetic canary
+  (`canary: synthetic sample registered=True`), and while the active policy is policy 2 written by its own system identity, it
+  activates `rs-policy-v3` (`policy: rule set rs-policy-v3 activated`), and while the active policy is policy 3 written by that
+  identity, it activates `rs-policy-v4` (`policy: rule set rs-policy-v4 activated`). A fresh database therefore ends on policy 4. A
+  database that is already on policy 2 gains policies 3 and 4, one `POLICY_CHANGED` event each, and the synthetic canary's
+  `CANARY_CREATED` event: three audit events in all, on the first start of the new version. No migration is involved. After that the
+  rule set is the administrators' choice on the Policies page and no restart changes it. These steps make database calls only
+  during startup.
 
 ### What you must do yourself (checklist)
 
@@ -236,6 +259,19 @@ The dashboards change; where this list and the vendor page disagree, the vendor 
   `rootsentinel.memory` writes `peak resident memory (VmHWM) at startup: N KiB (M MiB)` at INFO, and again every 10 minutes of
   maintenance, wherever `/proc/self/status` exists (Linux, so in the container). Read it from the Render log; no hosted value is
   recorded yet.
+* **Scan capacity, lock waits and memory.** Two uploads are processed at a time (the intake slots); a third is refused at once
+  with 503 `SCAN_CAPACITY` and `Retry-After: 5`. A scan or transfer waits at most 15 seconds for the registry lock (`SET LOCAL
+  lock_timeout` on PostgreSQL, the busy timeout on SQLite) and is then refused the same way. A refusal rolls back: no scan, no
+  audit event, no visitor submission. The decode step of `rs-policy-v4` is pure CPU on the upload and runs before the registry
+  lock is taken, in a worker thread, so the event loop keeps answering (`/health` is a coroutine that makes no database call).
+  A scan under `rs-policy-v4` holds about **65 MiB of memory per MiB of worst case input** (base64 alphabet noise in runs of
+  32 characters; measured with `tracemalloc` over the whole scan: 65 MiB for 1 MiB, of which the decode step is 38 MiB; for
+  35 character runs 60, 120, 239 and 588 MiB at 1, 2, 4 and 10 MiB, before the shift rule of chunk T3.1). Two scans at the
+  largest accepted upload of 2 MiB are about 260 MiB on top of the process baseline of about 110 MiB (a test process, not a
+  measurement of the hosted image), about 370 MiB, which stays under the 512 MB of the free instance. That is why the upload
+  cap cannot be set above 2 MiB: a higher cap needs more memory, and the service refuses to start with a higher value. The
+  hosted demo uses 1 MiB, about 240 MiB with two worst case scans. The 2 MiB figure is extrapolated from the linear
+  growth, not measured in the hosted image.
 * **Argon2 login time.** The smoke test prints the sign-in time. Record it (Phase 06A: 2.47 to 2.67 s live, 0.05 to 0.06 s in CI).
 * **Client identification.** Hop counts 1 and 2 did not work on Render. Adopted: `ROOTSENTINEL_CLIENT_IP_HEADER=True-Client-IP` with
   hops 0. Re-verify it with the procedure below after any change to the host, the edge or this setting. The probe uses up the login

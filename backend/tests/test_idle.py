@@ -414,7 +414,9 @@ def test_an_idle_hour_under_rule_set_v2_with_content_defined_fingerprints_makes_
         result = client.post("/api/v1/auth/login", json={"username": "admin", "password": credentials[0]})
         client.headers["x-csrf-token"] = result.json()["csrf_token"]
         version = client.post("/api/v1/assets?label=Source", content=source_sample(), headers=octet).json()
-        assert [p["fingerprinted"] for p in version["profiles"]] == [True, True]
+        assert {p["profile_id"]: p["fingerprinted"] for p in version["profiles"]} == {
+            "rs-fixed-sha256-v1": True, "rs-cdc-gear-v1": True, "rs-winnowing-v1": True,
+        }
         active = client.get("/api/v1/policies/active").json()
         assert client.post("/api/v1/policies", json={"expected_version": active["id"], "rule_set": "rs-policy-v2"}).status_code == 201
         blocked = submit(client, data=b"!" + source_sample()).json()

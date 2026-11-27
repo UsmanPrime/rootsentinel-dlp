@@ -21,6 +21,7 @@ ACCOUNT = {"EMPLOYEE": "employee", "ANALYST": "analyst", "ADMIN": "admin"}
 ANY, PRIVILEGED, ADMIN_ONLY, OWNER, PUBLIC, VISITOR_ONLY = "any", "privileged", "admin", "owner", "public", "visitor"
 ALLOWED = {ANY: set(ROLES), PRIVILEGED: {"ANALYST", "ADMIN"}, ADMIN_ONLY: {"ADMIN"}, OWNER: {"EMPLOYEE"}, PUBLIC: set(ROLES),
            VISITOR_ONLY: set()}
+RECEIPT = "account transfer receipt"
 
 # The access rule of every operation. OWNER: only the account that created the transfer (here the EMPLOYEE); other
 # roles get 404, admins included, because release has no administrative bypass.
@@ -35,6 +36,7 @@ ACCESS = {
     ("get", "/api/v1/assets/{asset_id}"): PRIVILEGED,
     ("get", "/api/v1/assets/{asset_id}/versions"): PRIVILEGED,
     ("post", "/api/v1/assets/{asset_id}/versions"): ADMIN_ONLY,
+    ("post", "/api/v1/assets/{asset_id}/profiles"): ADMIN_ONLY,
     ("get", "/api/v1/assets/{asset_id}/versions/{version_id}"): PRIVILEGED,
     ("post", "/api/v1/assets/{asset_id}/retire"): ADMIN_ONLY,
     ("get", "/api/v1/assets/{asset_id}/versions/{version_id}/proofs/{index}"): PRIVILEGED,
@@ -51,6 +53,8 @@ ACCESS = {
     ("post", "/api/v1/transfers/fixtures"): ANY,
     ("get", "/api/v1/transfers"): ANY,
     ("get", "/api/v1/transfers/{identifier}"): ANY,
+    ("get", "/api/v1/transfers/{identifier}/receipt"): RECEIPT,
+    ("post", "/api/v1/transfers/{identifier}/receipt/verify"): RECEIPT,
     ("post", "/api/v1/transfers/{identifier}/release"): OWNER,
     ("get", "/api/v1/incidents"): PRIVILEGED,
     ("get", "/api/v1/incidents/{identifier}"): PRIVILEGED,
@@ -58,6 +62,7 @@ ACCESS = {
     ("get", "/api/v1/exports/incidents/{identifier}"): PRIVILEGED,
     ("get", "/api/v1/audit/events"): PRIVILEGED,
     ("post", "/api/v1/audit/verify"): PRIVILEGED,
+    ("post", "/api/v1/audit/export"): ADMIN_ONLY,
     ("post", "/api/v1/audit/checkpoint"): ADMIN_ONLY,
     ("post", "/api/v1/transfers-maintenance/expire"): ADMIN_ONLY,
     ("get", "/api/v1/transparency/key"): PRIVILEGED,
@@ -67,6 +72,10 @@ ACCESS = {
     ("get", "/api/v1/transparency/proof/inclusion"): PRIVILEGED,
     ("get", "/api/v1/transparency/proof/consistency"): PRIVILEGED,
     ("get", "/api/v1/overview"): ANY,
+    # Canary tokens (rule set rs-policy-v3): administrators create and revoke, analysts also list; visitors are denied.
+    ("post", "/api/v1/canaries"): ADMIN_ONLY,
+    ("get", "/api/v1/canaries"): PRIVILEGED,
+    ("post", "/api/v1/canaries/{canary_id}/revoke"): ADMIN_ONLY,
     # Visitor mode (Chunk V). Entry is public (404 while the mode is off); the visitor views belong to visitors only.
     ("post", "/api/v1/auth/visitor"): PUBLIC,
     ("get", "/api/v1/visitor/audit/events"): VISITOR_ONLY,
@@ -74,6 +83,9 @@ ACCESS = {
     ("get", "/api/v1/visitor/transparency/sth"): VISITOR_ONLY,
     ("get", "/api/v1/visitor/transparency/proof/inclusion"): VISITOR_ONLY,
 }
+# WebSocket routes are not in docs/openapi.json, so they have their own table. The live feed is for the roles that can
+# read the audit events; visitors are refused too (tests/test_feed_endpoint.py), and the route is not in VISITOR_ROUTES.
+WEBSOCKET_ACCESS = {"/api/v1/feed": PRIVILEGED}
 PROTECTED = b"SYNTHETIC-PROTECTED-" * 128
 BENIGN = b"Public synthetic matrix bytes.\n" * 40
 OCTET = {"Content-Type": "application/octet-stream"}
@@ -95,15 +107,48 @@ def test_every_documented_operation_has_an_access_rule():
     assert documented_operations() == set(ACCESS), "add the new operation to ACCESS with its intended rule"
 
 
+def test_every_websocket_route_has_an_access_rule(system):
+    from starlette.routing import WebSocketRoute
+    from app.visitors import VISITOR_ROUTES
+    routes = {route.path for route in create_app(system[0]).routes if isinstance(route, WebSocketRoute)}
+    assert routes == set(WEBSOCKET_ACCESS), "add the new WebSocket route to WEBSOCKET_ACCESS with its intended rule"
+    assert not {route for _, route in VISITOR_ROUTES} & routes
+
+
+@pytest.mark.parametrize("path", sorted(WEBSOCKET_ACCESS))
+def test_websocket_authorization_matrix(world, path):
+    from starlette.websockets import WebSocketDisconnect
+    import app.feed as feed
+    from .feedsupport import connect, receive_json
+    url = "ws://127.0.0.1:5173" + path
+    for role in ROLES:
+        session = connect(world["clients"][role], url=url)
+        if role in ALLOWED[WEBSOCKET_ACCESS[path]]:
+            with session as socket:
+                assert receive_json(socket)["type"] == "hello", role
+        else:
+            with pytest.raises(WebSocketDisconnect) as refused:
+                with session:
+                    pass
+            assert refused.value.code == feed.FORBIDDEN, role
+    anonymous = TestClient(world["app"], base_url="http://127.0.0.1:5173")
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with connect(anonymous, url=url):
+            pass
+    assert refused.value.code == feed.SESSION_ENDED
+
+
 @pytest.fixture
 def world(system, credentials):
     """One app, one signed-in client per role, and real records owned by the EMPLOYEE."""
     app = create_app(system[0])
     clients = {}
+    entered = []                                  # every client that started the application, the disposable ones too
 
     def signed_in(role):
         client = TestClient(app, base_url="http://127.0.0.1:5173", raise_server_exceptions=False)
         client.__enter__()
+        entered.append(client)
         client.headers["origin"] = system[0].origin
         result = client.post("/api/v1/auth/login", json={"username": ACCOUNT[role], "password": credentials[0]})
         assert result.status_code == 200, result.text
@@ -116,19 +161,20 @@ def world(system, credentials):
     asset = admin.post("/api/v1/assets?label=Matrix", content=PROTECTED, headers=OCTET).json()
     spare = admin.post("/api/v1/assets?label=Spare", content=PROTECTED + b"x", headers=OCTET).json()
     scan = employee.post("/api/v1/scans", content=BENIGN, headers=OCTET).json()
+    canary = admin.post("/api/v1/canaries", json={"label": "matrix-canary"}).json()
     allowed = employee.post("/api/v1/transfers", content=BENIGN, headers={**OCTET, "Idempotency-Key": str(uuid4())}).json()
     blocked = employee.post("/api/v1/transfers", content=PROTECTED, headers={**OCTET, "Idempotency-Key": str(uuid4())}).json()
     assert allowed["state"] == "ALLOWED" and blocked["state"] == "BLOCKED"
     ids = {"asset_id": asset["asset_id"], "version_id": asset["id"], "index": 0, "scan_id": scan["id"],
-           "transfer": allowed["id"], "incident": blocked["incident_id"], "spare": spare["asset_id"]}
+           "transfer": allowed["id"], "incident": blocked["incident_id"], "spare": spare["asset_id"], "canary": canary["id"]}
     yield {"app": app, "clients": clients, "ids": ids, "signed_in": signed_in, "settings": system[0]}
-    for client in clients.values():
+    for client in entered:                        # each one runs its own maintenance loop until it is exited
         client.__exit__(None, None, None)
 
 
 def call(client, method, path, ids, fresh_transfer=None):
     """One request per operation with a body that is valid but ends in a conflict where it would change state."""
-    route = path.format(asset_id=ids["asset_id"], version_id=ids["version_id"], index=ids["index"], scan_id=ids["scan_id"], size=1,
+    route = path.format(asset_id=ids["asset_id"], version_id=ids["version_id"], index=ids["index"], scan_id=ids["scan_id"], size=1, canary_id=ids["canary"],
                         identifier=ids["incident"] if "incidents" in path else (fresh_transfer or ids["transfer"]))
     if path == "/api/v1/assets/{asset_id}/retire":
         route = f"/api/v1/assets/{ids['spare']}/retire"
@@ -137,9 +183,11 @@ def call(client, method, path, ids, fresh_transfer=None):
         ("post", "/api/v1/auth/login"): {"json": {"username": "nobody-matrix", "password": "wrong"}},
         ("post", "/api/v1/assets"): {"content": b"matrix asset " + uuid4().bytes, "headers": OCTET, "params": {"label": "M" + uuid4().hex[:8]}},
         ("post", "/api/v1/assets/{asset_id}/versions"): {"content": PROTECTED, "headers": OCTET, "params": {"expected_version": 1}},
+        ("post", "/api/v1/assets/{asset_id}/profiles"): {"content": PROTECTED, "headers": OCTET, "params": {"expected_version": 999}},
         ("post", "/api/v1/integrity/verify"): {"json": {"asset_id": ids["asset_id"], "version_id": ids["version_id"], "proof": {}}},
         ("post", "/api/v1/policies"): {"json": {"threshold": 1024, "block_enabled": True, "expected_version": str(uuid4())}},
         ("post", "/api/v1/scans"): {"content": BENIGN, "headers": OCTET},
+        ("post", "/api/v1/canaries"): {"json": {"label": "matrix-" + uuid4().hex[:8]}},
         ("post", "/api/v1/transfers"): {"content": BENIGN, "headers": {**OCTET, **key}},
         ("post", "/api/v1/transfers/fixtures"): {"json": {"fixture": "benign"}, "headers": key},
         ("patch", "/api/v1/incidents/{identifier}"): {"json": {"expected_revision": 999, "status": "INVESTIGATING", "note": ""}},
@@ -166,6 +214,8 @@ def test_authorization_matrix(world, method, path):
         if (method, path) == ("post", "/api/v1/auth/login"):
             # Sign-in is public; the deliberately wrong password proves the credential check, not authorization.
             assert response.status_code == 401 and code == "INVALID_CREDENTIALS", (role, response.status_code, code)
+        elif rule == RECEIPT:
+            assert response.status_code == 503 and code == "RECEIPT_UNAVAILABLE", (role, path, code)
         elif role in ALLOWED[rule]:
             assert response.status_code not in {401, 403} and response.status_code < 500, (role, method, path, response.status_code, code)
             if rule == OWNER:
@@ -182,7 +232,7 @@ def test_anonymous_callers_are_refused_everywhere_but_sign_in(system, method, pa
     with TestClient(create_app(system[0]), base_url="http://127.0.0.1:5173", raise_server_exceptions=False) as client:
         client.headers["origin"] = system[0].origin
         ids = {"asset_id": str(uuid4()), "version_id": str(uuid4()), "index": 0, "scan_id": str(uuid4()),
-               "transfer": str(uuid4()), "incident": str(uuid4()), "spare": str(uuid4())}
+               "transfer": str(uuid4()), "incident": str(uuid4()), "spare": str(uuid4()), "canary": str(uuid4())}
         response = call(client, method, path, ids)
     assert response.status_code == 401 and response.json()["error"]["code"] == "AUTHENTICATION_REQUIRED", (method, path)
 

@@ -1,6 +1,6 @@
 # RootSentinel DLP
 
-Hash-based data loss prevention: a gateway that stops protected source code from leaving through a controlled transfer path.
+RootSentinel evaluates files at a controlled transfer gateway. It records evidence for a policy decision and checks authorization and integrity again before release.
 
 [![CI](https://github.com/UsmanPrime/rootsentinel-dlp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/UsmanPrime/rootsentinel-dlp/actions/workflows/ci.yml)
 [![Live demo](https://img.shields.io/badge/live%20demo-rootsentinel--dlp.onrender.com-2b6cb0)](https://rootsentinel-dlp.onrender.com)
@@ -9,17 +9,15 @@ Hash-based data loss prevention: a gateway that stops protected source code from
 
 ![RootSentinel security overview](docs/screenshots/overview-1440.png)
 
-**Live demo:** https://rootsentinel-dlp.onrender.com. Access is for presenters only: every account is created by the team, and
-there is no visitor sign-up. The first load after idle takes about a minute on the free tier (measured; see the verification
-evidence linked under [Documentation](#documentation)).
+The hosted demonstration uses operator-provisioned accounts and an optional synthetic-only visitor workspace.
+Expect a cold start after idle on the free tier. See [local operation and deployment](docs/deployment.md).
 
 ## What it does
 
-An employee who wants to send a file out drops it into a staging folder. A small agent on their machine picks the file up
-and sends it to the RootSentinel gateway. The gateway hashes the whole file with SHA-256 and every 1 KiB block of it, then
-looks those hashes up in a registry of protected corporate code. If enough protected bytes match, the verdict is BLOCK: the
-agent moves the file to quarantine and the gateway opens an incident for an analyst. If nothing protected matches, the verdict
-is ALLOW, and the gateway releases the exact bytes it checked, once, to the employee's outbound folder.
+The staging agent submits files from its configured folder. The browser uses the same gateway.
+The gateway freezes the input and compares it with a protected asset registry using the active policy.
+A BLOCK opens an incident and the staging agent quarantines the file. An ALLOW makes the transfer eligible
+for a separate, single-use release. The agent checks the received bytes before writing them to the outbound folder.
 
 ## Screenshots
 
@@ -31,6 +29,8 @@ is ALLOW, and the gateway releases the exact bytes it checked, once, to the empl
 | Each BLOCK opens an incident with its evidence and an audited investigation timeline. | The Merkle explorer previews a block's proof path on hover or keyboard focus. |
 | ![Audit chain verification](docs/screenshots/audit-1440.png) | ![Mobile overview](docs/screenshots/overview-375.png) ![Mobile verdict](docs/screenshots/blocked-transfer-375.png) |
 | The audit page verifies the HMAC chain and retains checkpoints. | The workspace works down to phone width. |
+| ![Sign-in screen with the layered shield](docs/screenshots/sign-in-1440.png) | ![Security evaluation charts and measured policy results](docs/screenshots/evaluation-1440.png) |
+| The sign-in screen opens the authenticated workspace. | The Evaluation page compares synthetic-corpus results and describes the measurement limits. |
 
 ## How it works
 
@@ -39,7 +39,7 @@ flowchart LR
   S["Staging folder"] --> A["Staging agent"]
   A -->|"upload over HTTPS"| I["Gateway intake: session, limits, frozen snapshot"]
   R[("Protected asset registry")] --> D
-  I --> D["Detection: SHA-256 of the file and of each 1 KiB block"]
+  I --> D["Policy-selected fingerprint and canary detection"]
   D --> P["Versioned policy"]
   P -->|"ALLOW"| L["Single use release of the checked bytes"]
   L --> O["Outbound folder"]
@@ -48,6 +48,8 @@ flowchart LR
   L --> U
   Q --> W["SOC workspace"]
   U --> W
+  U --> H["Signed audit tree heads and proofs"]
+  U --> X["Bounded administrator ECS export"]
 ```
 
 One blocked and one allowed transfer, from the agent's side:
@@ -62,7 +64,7 @@ sequenceDiagram
   participant L as Audit chain
   E->>A: Drop a file in the staging folder
   A->>G: Upload the bytes with an idempotency key
-  G->>P: Hash the file and each 1 KiB block, look them up
+  G->>P: Compute evidence with the active rule set
   alt Protected bytes reach the policy threshold
     P-->>G: BLOCK with matched asset, bytes and policy version
     G->>L: Append decision and incident events
@@ -90,8 +92,15 @@ allowed files without the agent.
 * **Content defined chunks for shifted copies.** A second detection profile, `rs-cdc-gear-v1`, cuts files where their content
   says so (FastCDC with a gear table derived from SHA-256), so a copy with bytes added or removed in front still shares
   chunks with the original. Policy rule set `rs-policy-v2` evaluates both profiles and blocks at 2,048 shared bytes by
-  default; rule set `rs-policy-v1` keeps the earlier behaviour unchanged. The hosted demo starts on v2; an administrator
-  chooses the rule set on the Policies page. See the [policy spec](docs/policy-spec.md).
+  default. Version 1 uses fixed evidence, version 3 adds active canaries, version 4 adds bounded base64 rescanning, and version 5
+  adds raw-byte Winnowing. An administrator explicitly enables v5 after backfilling any incomplete current versions. See the [policy spec](docs/policy-spec.md).
+* **Canary tokens.** An administrator creates a honeytoken and plants its decoy document. Under rule set `rs-policy-v3` any
+  scan whose content contains an active token is blocked with the reason `CANARY_TOKEN_MATCHED`, whatever the thresholds,
+  and no role can bypass it. Only a hash of the token is stored, and the token is shown once. See
+  [canary tokens](docs/canary-tokens.md).
+* **Base64 is decoded.** Under rule set `rs-policy-v4` base64 content (standard and URL-safe alphabets, MIME and PEM wrapping, data URIs,
+  JSON or XML strings, up to two levels deep) is decoded and matched like any file, and a file split into pieces that are each
+  encoded is judged per depth. See the [detection spec](docs/detection-spec.md#base64-decode-layer-rs-policy-v4).
 * **Verdicts that explain themselves.** Each transfer shows the rule that decided it, every matching asset with its matched
   bytes, matched chunks and share of the file for each detection profile, and the policy version, rule set and thresholds
   it was judged by.
@@ -105,9 +114,16 @@ allowed files without the agent.
   cover. Analysts filter and sort the queue, add notes, resolve incidents and export them as JSON.
 * **Tamper evident audit.** Decisions, releases and incident changes are recorded as events in an HMAC SHA-256 chain, with
   checkpoints stored outside the database. The audit page verifies the chain on demand. See the [audit spec](docs/audit-spec.md).
+* **Live feed.** Analysts and administrators see new audit events (decisions, releases, canary hits and changes, policy
+  changes) appear on the audit page without a refresh, over a same-origin WebSocket that checks the session and the exact
+  Origin. It is a notification only: every message carries the audit sequence number, and missed events are read again
+  from the audit record. See the [API](docs/api.md#live-feed) and the [threat model](docs/threat-model.md#live-feed-delta).
 * **Audit transparency log.** The audit events also form an RFC 9162 Merkle tree whose root the gateway signs with Ed25519 at
   every release. The Integrity page checks the signature, an event's inclusion proof and the log's consistency in the browser,
   and `scripts/witness.py` does the same from outside and verifies exported evidence offline.
+* **Transfer receipts.** A separately provisioned HMAC-SHA-256 keyring authenticates supported committed outcomes for authorized accounts. See the [receipt specification](docs/transfer-spec.md#transfer-receipts).
+* **ECS audit export.** Administrators can download bounded, redacted pages after audit verification. The projection supports interoperability and omits cryptographic proof material. See the [export contract](docs/api.md#ecs-audit-export).
+* **Security evaluation.** The Evaluation page compares raw profiles and policy verdicts using measured, bundled results. See the [reproduction procedure](docs/security-evaluation.md).
 * **Merkle explorer.** Each registered asset version has a Merkle tree over its blocks. The integrity page draws the tree,
   previews a block's proof path, and verifies inclusion proofs for original and tampered blocks.
 * **Role based workspace.** A React interface for three roles: ADMIN manages protected assets and policies, ANALYST
@@ -209,21 +225,31 @@ GitHub Actions runs 9 jobs on every push, and all 9 must pass before `main` can 
 | `agent-windows` | Agent tests and the end to end demo on Windows |
 | `container` | Builds the Docker image, checks its size budget, that it refuses to start without an https origin and runs unprivileged, then runs the smoke test (including the deployed commit) before and after a restart |
 
-Dependency, secret and configuration scanners (bandit, semgrep, pip-audit, npm audit, gitleaks, trivy, hadolint, actionlint,
-zizmor) were run for the verification evidence; [docs/testing.md](docs/testing.md) lists them.
+Security scanners (bandit, pip-audit, npm audit, gitleaks, trivy, actionlint, zizmor) run as steps inside these jobs;
+[docs/ci-security-scanning.md](docs/ci-security-scanning.md) lists what runs where, the thresholds and the suppression process.
+Semgrep and hadolint were run for the verification evidence only; [docs/testing.md](docs/testing.md) lists them.
 
 ## Limitations
 
 * **Only the gateway and the staging folder are covered.** USB drives, email, the clipboard, cloud sync and other applications
   are not monitored. A file copied anywhere other than the staging folder is not seen.
-* **Re-encoded copies are missed.** CRLF or UTF-16 conversion, compression and base64 change the bytes, so neither detection
-  profile finds them. The tests assert these misses. A normalising winnowing profile is planned.
-* **Shifted copies are found only under rule set `rs-policy-v2`, and not always.** Under `rs-policy-v1` a one byte insertion at
-  the start still hides a file, and the tests still assert that. Under v2 the miss is closed for content that has cut
-  points. Repetitive content without one, files of very few chunks, and asset versions registered before the profile
-  existed (raw bytes are not stored, so they need a new version) can still be missed.
+* **Byte-level detection has format limits.** CRLF and UTF-16 conversion, compression and other transforms can remove
+  matching byte sequences. Policies v4 and v5 can decode supported base64 up to two levels within the
+  [decoder limits](docs/detection-spec.md#limits-of-the-decode-layer).
+* **Shifted and edited copies may be missed.** Fixed blocks depend on alignment. FastCDC depends on cut points.
+  Winnowing uses unnormalized bytes and requires sufficient coverage and distinct fingerprints. Backfill requires the
+  original bytes because the protected registry retains fingerprints.
+* **Canary tokens find exact token bytes and can be detected through supported base64.** Content in UTF-16 or another encoding, compressed or archived content, a
+  token that was retyped with a mistake, and text in a screenshot are not found, and a token that was seen once should be
+  revoked. See the limitations in [canary tokens](docs/canary-tokens.md#limitations).
 * **Content defined scanning costs CPU.** The chunker is pure Python: about 1.7 seconds for a 1 MiB upload on 0.15 CPU, against
-  0.4 seconds or less for inputs up to 64 KiB.
+  0.4 seconds or less for inputs up to 64 KiB. Under `rs-policy-v4` the decode layer adds about 0.4 to 4 seconds for 1 MiB of
+  base64 at that size, and a 1 MiB file built to produce the most decoded segments (base64 alphabet noise in 32 character runs) is
+  estimated at 9 seconds with the two seed assets and 12 seconds with a registry of about 1,700 assets. A scan under that load
+  uses about 65 MiB of memory per MiB of upload, so the upload cap is 1 MiB by default and cannot exceed 2 MiB; two uploads are
+  processed at a time and a third is refused at once with 503 and `Retry-After`. The visitor upload
+  limit of 64 KiB bounds a visitor's worst case at a sixteenth of that. See the
+  [scan time measurements](docs/detection-spec.md#scan-time-under-rs-policy-v4).
 * **One worker.** Rate limits, processing slots and audit ordering assume a single process.
 * **Free tier hosting.** The service sleeps when idle, so the first request waits for a cold start. File checkpoints live on the
   container's disk and are lost on every restart. Signed tree heads are in the database and survive, but a rollback that removes
@@ -280,7 +306,9 @@ rootsentinel-dlp/
 | [Visitor mode](docs/visitor-mode.md) | Sandboxed visitor sessions, route allowlist, caps and audit arithmetic |
 | [Cryptographic spec](docs/cryptographic-spec.md) | Hash profile, block layout, Merkle trees |
 | [Detection spec](docs/detection-spec.md) | Matching rules and the misses we test for |
+| [Security evaluation](docs/security-evaluation.md) | Synthetic corpus, metrics, latency and audit tamper demonstration |
 | [Policy spec](docs/policy-spec.md) | Versioned policies and thresholds |
+| [Canary tokens](docs/canary-tokens.md) | Honeytokens: user guide, what is stored, limitations |
 | [Transfer spec](docs/transfer-spec.md) | Snapshot, release and transfer states |
 | [Audit spec](docs/audit-spec.md) | HMAC chain, keys, checkpoints and the transparency log |
 | [Staging spec](docs/staging-spec.md) | Agent behaviour, provisioning and crash recovery |
@@ -292,6 +320,7 @@ rootsentinel-dlp/
 | [Demo runbook](docs/demo-runbook.md) | Keep-alive, budget checks and fallbacks for the grading window |
 | [Developer guide](docs/developer-guide.md) | Toolchain, storage rules, repository rules |
 | [Testing](docs/testing.md) | Test levels, CI jobs and scanners |
+| [CI security scanning](docs/ci-security-scanning.md) | Scanners in CI: placement, thresholds, suppressions, override process |
 | [Requirements](docs/requirements.md) | Course requirements and traceability |
 | [Research](docs/research.md) | References |
 | [Verification evidence](docs/evidence/README.md) | Measured results, test and scanner records |
@@ -299,6 +328,11 @@ rootsentinel-dlp/
 ## Team
 
 Usman Ibrahim, Alishba Inam and Amna Zainab.
+
+Integration history records Alishba's Winnowing fingerprints and opt-in policy v5
+(`072fc34`) and Usman's visitor isolation (`b0f0792`), authenticated live feed
+(`42b6179`), and HMAC transfer receipts (`868a3d6`). These are examples of
+individually attributed changes in the project history.
 
 CS-3002 Information Security, FAST NUCES Islamabad, Topic 3. Individual contributions are documented in the final report.
 

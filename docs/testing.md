@@ -8,17 +8,18 @@ states what is not tested. Run results are recorded in the evidence files
 
 `.github/workflows/ci.yml` runs on every push and pull request. Actions are pinned to commit SHAs,
 checkout uses `persist-credentials: false`, and the workflow token is read-only. The nine jobs are the
-required checks on `main`.
+required checks on `main`. Security scanners run as steps inside these jobs and add no job or check name
+([CI security scanning](ci-security-scanning.md) lists what runs where).
 
 | Job | Runs |
 |---|---|
-| `backend (3.12)`, `backend (3.13)` | `pytest` in `backend` (SQLite), `scripts/fixtures.py`, `scripts/cdc_vectors.py`, `scripts/frontend_contracts.py --check`, `git diff --exit-code` |
-| `browser` | Builds the interface, serves it from the API (`tests.browser_server`), runs `scripts/browser_phase04.py` and `scripts/browser_phase04_negative.py`; uploads only the two sanitized JSON reports |
-| `postgres` | The same backend `pytest` suite against a disposable PostgreSQL 17 service, `git diff --exit-code` |
-| `frontend` | `npm ci`, `npm run typecheck`, `npm run format:check` (Prettier), `npm test` (Vitest), `npm run build`, `git diff --exit-code` |
+| `backend (3.12)`, `backend (3.13)` | `pytest` in `backend` (SQLite), `scripts/fixtures.py`, `scripts/cdc_vectors.py`, `scripts/frontend_contracts.py --check`, `git diff --exit-code`; on the 3.12 leg also the gate script tests, bandit, pip-audit, actionlint and zizmor |
+| `browser` | Covers the signed-in and visitor workflows, live feed, winnowing backfill, v5 activation, and raw and decoded enforcement through the built interface. Stores sanitized JSON reports. |
+| `postgres` | The same backend `pytest` suite against a disposable PostgreSQL 17 service (image pinned by digest), `git diff --exit-code` |
+| `frontend` | `npm ci`, `npm run typecheck`, `npm run format:check` (Prettier), `npm test` (Vitest), `npm run build`, `git diff --exit-code`; also gitleaks over the full history and the working tree (before Node is installed) and `npm audit` |
 | `agent (3.12)`, `agent (3.13)` | `scripts/source_corpus.py`, agent `pytest`, `scripts/demo_agent.py`, `scripts/audit_publication.py`, `git diff --exit-code` |
 | `agent-windows` | `scripts/source_corpus.py`, agent `pytest` and `scripts/demo_agent.py` on Windows |
-| `container` | Builds the hosted image with `--build-arg ROOTSENTINEL_COMMIT=$GITHUB_SHA`, checks its size budget, startup refusal, smoke test with `--expect-commit`, unprivileged uid, server `HOME`, and restart idempotence (two seeds registered once, rule set `rs-policy-v2` activated once) |
+| `container` | Builds the hosted image with `--build-arg ROOTSENTINEL_COMMIT=$GITHUB_SHA`, checks its size budget, startup refusal, smoke test with `--expect-commit`, unprivileged uid, server `HOME`, and restart idempotence (two seeds and the synthetic canary registered once, rule sets `rs-policy-v2` and `rs-policy-v3` activated once each); also the Trivy image scan (vulnerabilities with a fix, secrets) and the Trivy Dockerfile scan |
 
 ## 2. Unit and cryptographic tests
 
@@ -51,6 +52,12 @@ behavior only; the `postgres` CI job covers PostgreSQL.
 | `test_detection_policy.py` | Fixture evaluation matrix, size boundaries, empty registration rejected, one-byte change, documented transform misses, repetition and shared assets, versions and retirement, policy threshold and disable, invalid thresholds, query count and evidence cap |
 | `test_cdc.py` | Content-defined profile without a database: gear table recomputed from its rule, published parameters and masks, exact chunk boundaries and chunk hashes of nine fixed inputs, agreement with an independent reference on random inputs, determinism, size bounds, concatenation, resynchronisation after an inserted or deleted prefix and after an insertion in the middle, maximum-size fallback for repetitive content, strict inputs |
 | `test_profiles.py` | Profile registry (fixed profile unchanged, no replacement, unknown id fails closed), both profiles stored at registration, insert-only chunk rows, versions without content-defined rows, rule set v1 untouched (no chunk table read, nothing new stored), shifted and inserted corpus copies blocked under rule set v2 while the fixed profile still misses them, benign files allowed, union scoring and no summing across assets, current versions only, evidence caps, the pure v2 evaluator and its fail-closed cases, policy versions and rule set inheritance, the HTTP journey with a blocked transfer that cannot be released, bootstrap seeding, seed completion and one-time activation |
+| `test_rescan_decoder.py` | The base64 decoder without a database: both alphabets, wrapping, data URIs, JSON and XML values, the 32 character minimum, glued alignment, partial quanta, malformed input without a crash or any output, depth 2 and the pinned depth 3 limitation, the decoded size bound |
+| `test_rescan_escapes.py` | Escaped base64 (PHP and .NET style, upper and lower case hex), spans in original offsets, literal line breaks and the `n` or `r` rule after a backslash, quote bounds, the shift rule for unpadded runs, the documented glue gap, the purity of the decoder (imports and calls), the 1 MiB unpadded and double encoded controls under the budget, a nested input over the budget, a randomized recovery check |
+| `test_scan_capacity.py` | Capacity refusals: 503, `Retry-After: 5`, no audit event, no visitor submission, for scans and transfers; a registry lock timeout classified the same way; decode before the lock; the bounded PostgreSQL lock wait with a lock held from a second connection (needs `ROOTSENTINEL_TEST_POSTGRES_URL`) |
+| `test_scan_concurrency.py` | A real uvicorn process: `/health` under 300 ms while a scan holds the CPU for 2 seconds, two concurrent scans succeed, a third upload is refused at once and leaves nothing |
+| `test_rescan_match.py` | The batched matcher against the per-layer matchers on every fixture and every decoded layer (same matches, intervals and versions), a constant number of queries, more than 65,535 keys, the visitor scope |
+| `test_rescan_policy.py` | Rule set `rs-policy-v4`: every encoded variant ALLOW under v3 and BLOCK under v4 with its reason and span, canary precedence, no summing across layers or depths, the split attack and its controls, evidence trimming that never changes a decision, the decoder bound, the byte identity of v3 evidence, delivery and admin rules, no decoded bytes in any output, the bootstrap activation, the visitor scope |
 | `test_database.py` | Migration indexes and constraints, immutability triggers and foreign keys, rollback, concurrent registration |
 | `test_gateway.py` | Single-use verified download and checkpoint, BLOCK with zero content, preflight fail-closed, ownership, unsafe filenames, idempotency, missing key and audit failure, concurrent release, expiry and restart, incident conflicts, buffer survives snapshot change after capture, rate and capacity bounds, disconnect and send failure (`DELIVERY_UNKNOWN`), tampered audit, private snapshot permissions, no payload in logs |
 | `test_gateway_edges.py` | Upload cap boundaries, a lying Content-Length, empty file, safe and refused names, exact content type, release replay, release after expiry, policy and registry staleness, repeated BLOCK release, a 12-way parallel release race that delivers once, edited stored audit event, deleted newest event against the checkpoint, tampered and corrupt checkpoint files |
@@ -66,6 +73,10 @@ behavior only; the `postgres` CI job covers PostgreSQL.
 | `test_witness.py` | `scripts/witness.py` over real HTTP against a local server: first head, unchanged, growth with a consistency proof, rollback and rewrite detected with the saved head kept, unpinned key, sign-in and network failures; offline bundle verification and every change to a bundle rejected |
 | `test_operator_tools.py` | `app.cli` account commands and `app.audit_keys` provisioning: hidden prompts, no secret output, no overwrite, rotation |
 | `test_smoke_probe.py` | The login-throttle probe in `scripts/smoke_public.py` with mocked responses |
+| `test_feed_hub.py` | Live feed without a network: an allowlist for every audit kind, the exact key set and a forbidden field and value scan for all 26 kinds, publish once after the outermost commit, nothing after a rollback or a rolled-back savepoint, nothing at a savepoint release, faults in staging, hand-off, publishing and delivery that change no decision and no audit row, publishing after the loop closed, a cancelled connection that still unregisters and frees the caps |
+| `test_feed_endpoint.py` | Live feed over the real application: every handshake refusal (no cookie, wrong or missing Origin, foreign Host, public mode, expired, revoked, disabled, employee, visitor) before accept with no data and no audit event; one message per event in sequence for transfers, blocks, canary hits, releases, canary create and revoke and policy changes; visitor labels; the gap from an event written by another process and its REST fill; sign-out, a replacing sign-in, expiry, lifetime and role change; shutdown with 1001; the caps, a slow consumer, oversized, unexpected and flooding inbound messages, idle and heartbeat timers, the attempt limiter; 8 idle connected clients over a simulated idle hour with no database call and a drained hub afterwards |
+| `test_feed_config.py` | The uvicorn WebSocket options in `docker/entrypoint.sh`, read through uvicorn's own parser, and in every test server equal `app.feed.UVICORN_WS`; the CSP `connect-src` names the exact WebSocket origin (`ws://` locally, `wss://` hosted); scope types other than HTTP, WebSocket and lifespan are not served |
+| `test_leak_check.py` | The leak check itself: it reports an open test client, a running lifespan and a live non-daemon thread, ignores other daemon threads, and does not count a lifespan that failed at startup |
 
 Controlled thread barriers prove that policy and registry changes wait for release acquisition. ASGI
 send-failure and disconnect probes verify `DELIVERY_UNKNOWN`; they do not infer recipient receipt. An
@@ -74,6 +85,22 @@ modes; Windows runs additionally exercise DACL validation. A Windows account wit
 privilege cannot prove native symlink coverage locally.
 
 API-only callers must supply Origin and the CSRF token as well as a session cookie.
+
+Test reliability. A test that starts the application must also exit it: `TestClient` as a context manager stops the
+maintenance loop, and a client entered by hand (`client.__enter__()`) must be exited, or its loop keeps running for the
+rest of the process and logs on shared loggers. A WebSocket test session that is entered and never exited blocks its test
+client's exit for good; `tests/feedsupport.py` opens sockets through an exit stack and reads with a timeout, so such a test
+fails instead of hanging.
+
+Leak check. `tests/conftest.py` holds an autouse, module scoped fixture (`tests/leakcheck.py`) that fails a test module
+which leaves work running after a grace period of up to 2 s: an application lifespan (each owns a maintenance loop, counted
+by `app.api.running_lifespans()`), an open live feed connection (`app.feed.live_connections()`), or a thread started during
+the module that is still alive. Test client portals run on daemon threads named `asyncio-portal-*`, so they are watched by
+name; other daemon threads are not. Session hooks repeat the check at the end of the run. A clean module costs one pass over
+the threads; over the whole SQLite suite the check adds about 0.1 s. A precondition that depends on random input is pinned instead: the
+chunk-straddle test uses six fixed token and filler pairs, because a random token has no placement that crosses a chunk
+boundary in about 2 of 100 cases. Tests that wait for an event wait on that event with a bounded timeout and a failure
+message, not on a sleep, and judge only the lines their own application logged.
 
 ## 4. Frontend tests
 
@@ -86,6 +113,8 @@ From `frontend`: `npm test`, `npm run typecheck`, `npm run format:check` and `np
 | `src/lib/quality.test.tsx` | Hosted badge from `/health` and never from the hostname, label sanitizer, verdict numbers, incident sorting |
 | `src/features/integrity/Integrity.test.tsx` | Tampered copies leave the stored proof unchanged, uneven topology, keyboard leaf selection, empty tree |
 | `src/features/transfers/Gateway.test.ts` | Independent hashing of downloaded bytes before saving |
+| `src/lib/feed.test.ts` | Live feed client: full-jitter backoff under a 30 s cap, the URL from the page origin, allowlisted message fields, in-order delivery once, the gap wait and its REST fill, a gap only the heartbeat shows, one resync at a time and at most one every 5 s, close codes (stop, offline, resync, reconnect), one session probe per failed handshake, the 30 minute input pause and no reconnect from a pause |
+| `src/features/audit/LiveFeed.test.tsx` | Text-only rendering of hostile event fields, every connection state and the resume button, the list bounded to the newest 100, stop on sign-out and unmount, pause on a hidden tab until resumed |
 
 ## 5. Browser acceptance
 
@@ -172,11 +201,13 @@ In CI: `scripts/audit_publication.py` (credential patterns, private paths, gener
 jobs, and `git diff --exit-code` after the backend, postgres, frontend and agent jobs, so a run that changes
 tracked files fails.
 
-Run during the quality review, not in CI: `bandit` and `semgrep` (Python and TypeScript static analysis),
-`pip-audit` and `npm audit` (known vulnerable dependencies), `gitleaks` (secrets in history and the working
-tree; `.gitleaksignore` records one reviewed false positive), `trivy` (image and configuration; `.trivyignore`
-records DS002, DS031 and DS026 with reasons), `hadolint` (Dockerfile), `actionlint` and `zizmor` (workflow).
-`actionlint` is not part of CI.
+Also in CI, as steps of the jobs above: `bandit` (Python static analysis), `pip-audit` and `npm audit` (known
+vulnerable dependencies), `gitleaks` (secrets in history and the working tree), `trivy` (image and Dockerfile)
+and `actionlint` and `zizmor` (workflow). Versions, thresholds, suppression registers and the override process
+are in [CI security scanning](ci-security-scanning.md).
+
+Run during the quality review only, not in CI: `semgrep` (Python and TypeScript static analysis) and `hadolint`
+(Dockerfile).
 
 ## 9. Security scenario matrix
 
@@ -190,6 +221,7 @@ records DS002, DS031 and DS026 with reasons), `hadolint` (Dockerfile), `actionli
 | Aligned partial copy or embedding | BLOCK at the configured threshold | `test_detection_policy.py`, agent `test_gateway_integration.py` |
 | One-byte shift or an inserted line | Rule set v1: documented fixed-block miss. Rule set v2: BLOCK by the content-defined profile, with the fixed profile still reporting no match | `test_detection_policy.py`, `test_profiles.py`, agent `test_gateway_integration.py` |
 | Line endings, encoding, compression | Documented misses of both profiles, not fake prevention | `test_detection_policy.py`, `test_profiles.py`, agent `test_gateway_integration.py` |
+| Base64 encoded copies, and a file split into encoded pieces | Rule set v3 misses them; rule set v4 blocks with the inner reason and the span. Depth 3 and other encodings are documented misses | `test_rescan_policy.py`, `test_rescan_decoder.py`, `Decoded.test.tsx`, `browser_visitor.py` |
 | Shared content | All implicated assets shown; no combining across assets | `test_detection_policy.py`, `test_additional_gates.py` |
 | Valid and corrupt proofs | Success or failure against the registry's trusted root | `test_crypto.py`, `test_presentation.py`, `Integrity.test.tsx`, `browser_phase04.py` |
 | Concurrency | Isolated decisions; overload rejected; one delivery | `test_additional_gates.py`, `test_gateway.py`, `test_gateway_edges.py`, `test_database.py` |
@@ -208,6 +240,8 @@ records DS002, DS031 and DS026 with reasons), `hadolint` (Dockerfile), `actionli
 | Agent or network disconnection | No delivery on an unknown decision; idempotent retry | agent `test_pipeline_faults.py`, `test_gateway_integration.py` |
 | Secrets in output | No password, token or key in logs, reports or command output | `test_operator_tools.py`, `test_hosted.py`, `test_gateway.py`, agent `test_pipeline_faults.py` and `test_fsutil_cli.py`, publication audit |
 | Content Security Policy | Enforced on every response; zero violations in the browser run | `test_hosted.py`, `browser_phase04.py`, `browser_phase04_negative.py`, `smoke_public.py` |
+| Live feed hijacking and exposure | Wrong or missing Origin, no session, wrong role and visitors refused before accept; allowlisted fields only; nothing before commit | `test_feed_endpoint.py`, `test_feed_hub.py`, `test_authorization_matrix.py`, `browser_live_feed.py` |
+| Live feed overload or faults | Caps, queue bound, inbound limits; a feed fault changes no decision and no audit row; idle clients make no database call | `test_feed_endpoint.py`, `test_feed_hub.py` |
 | Copy outside the gateway | Not prevented; no gateway event is invented | No test: outside the enforcement boundary |
 
 ## 10. Benchmarks (not executed in full)
@@ -249,3 +283,16 @@ source blocked under `rs-policy-v2`, a benign file released once, the audit chai
 guarantee, the actor column check and migration 0006. `scripts/browser_visitor.py` runs the anonymous journey and the
 expiry page in a real browser against `tests.browser_server` started with `ROOTSENTINEL_BROWSER_VISITOR=1`, and
 requires zero CSP violations.
+
+## 13. Live feed
+
+`scripts/browser_live_feed.py` runs on the same visitor harness after `browser_visitor.py`. An analyst opens the audit
+page and the feed goes live on the page's own origin; an employee in a second browser context submits a transfer, which
+must appear in the analyst's feed within 5 s without a reload; every frame is checked against the allowlist; signing out
+closes the socket and nothing reconnects for 3 s; a visitor has no feed panel and no socket, and a socket the visitor's
+page opens by hand is refused at the handshake with no message. Zero CSP violations. It adds about 15 s to the `browser`
+job. Run it locally like `browser_visitor.py`, with `ROOTSENTINEL_BROWSER_VISITOR=1`, `ROOTSENTINEL_ORIGIN` and
+`ROOTSENTINEL_API_PORT` set to `http://127.0.0.1:5174` and `5174`.
+
+The backend tests are `test_feed_hub.py`, `test_feed_endpoint.py` and `test_feed_config.py` (section 3); the frontend
+tests are `feed.test.ts` and `LiveFeed.test.tsx` (section 4).

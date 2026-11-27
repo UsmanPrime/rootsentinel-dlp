@@ -19,8 +19,10 @@ import {
 import { useToast } from "../../lib/toast";
 import { useAction, useGet, useTitle } from "../../lib/hooks";
 import { date, short } from "../../lib/errors";
-import { useSession } from "../../lib/session";
+import { isPrivileged, useSession } from "../../lib/session";
+import { useLiveFeed } from "../../lib/useLiveFeed";
 import type { AuditVerification } from "../../lib/contracts";
+import { LiveFeedPanel } from "./LiveFeed";
 
 type Event = {
   event: {
@@ -55,6 +57,8 @@ export default function Audit() {
     direction: "ascending",
   });
   const toast = useToast();
+  // The live feed is for the roles that may read the audit events; it stops when the page unmounts (sign-out).
+  const feed = useLiveFeed(!!auth && isPrivileged(auth.user.role));
   const events = useGet<{ events: Event[] }>(
     `/audit/events?limit=10&after=${cursors[cursors.length - 1]}`,
   );
@@ -111,6 +115,7 @@ export default function Audit() {
         }
       />
       <Failure error={action.error || events.error} retry={events.refresh} />
+      {auth && isPrivileged(auth.user.role) && <LiveFeedPanel feed={feed} />}
       {verification && (
         <Panel title="Verification result">
           <div className="context-strip">

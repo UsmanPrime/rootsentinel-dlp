@@ -2,24 +2,114 @@
    SVG charts, sortable headers, skeleton rows, inline validation and the Merkle path preview.
    Every size comes from classes or SVG attributes: the enforced CSP allows no inline style attribute. */
 
-/* The sidebar column keeps its colour below the fold on long pages. */
-.app-shell {
-  background: linear-gradient(
-    to right,
-    var(--surface-sunken) 235px,
-    var(--border) 235px 236px,
-    transparent 236px
-  );
-}
-@media (max-width: 900px) {
-  .app-shell {
-    background: none;
-  }
-}
-
 /* The footer starts below the fold while a page loads, so content arriving above it is not a visible layout shift. */
 .page-content {
   min-height: calc(100vh - 56px);
+}
+
+.page-heading,
+.match[open] .coverage-track,
+.evaluation-bar {
+  animation: reveal-evidence 260ms var(--ease) both;
+}
+.evaluation-bar {
+  transform-origin: left;
+}
+.tree-edge.previewed,
+.tree-edge.selected {
+  animation: draw-proof 420ms var(--ease);
+}
+.scan-running {
+  animation: reveal-evidence 220ms var(--ease);
+}
+
+@keyframes reveal-evidence {
+  from {
+    opacity: 0.55;
+    transform: translateY(3px);
+  }
+}
+@keyframes draw-proof {
+  from {
+    stroke-dasharray: 4 5;
+    opacity: 0.3;
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .metric:hover {
+    box-shadow: var(--elevation-2);
+    transform: perspective(800px) translateY(-3px) rotateX(2deg);
+  }
+  .button:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .emblem-object {
+    animation: none;
+  }
+}
+
+.evaluation-summary {
+  border-left: 3px solid var(--gold);
+}
+.evaluation-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.evaluation-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.evaluation-charts > section:not(.panel) {
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+}
+.evaluation-chart {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.evaluation-chart li {
+  display: grid;
+  grid-template-columns: minmax(82px, auto) minmax(22px, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  font-size: var(--text-sm);
+}
+.evaluation-chart svg {
+  width: 100%;
+  height: 9px;
+  border-radius: 3px;
+}
+.evaluation-track {
+  fill: var(--border);
+}
+.evaluation-bar {
+  fill: var(--ocean);
+}
+.evaluation-charts section:nth-child(2) .evaluation-bar {
+  fill: var(--gold-ink);
+}
+.evaluation-audit {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+.evaluation-audit dd {
+  font-weight: 650;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .evaluation-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* ---------------------------------------------------------------- environment badge */
@@ -538,4 +628,35 @@ th[aria-sort="descending"] .sort-button {
 .tab.selected {
   border-bottom-color: var(--accent);
   color: var(--text);
+}
+.live-feed-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+}
+.live-feed-state[data-state="live"] strong,
+.live-feed-state[data-state="resynced"] strong {
+  color: var(--allow);
+}
+.live-feed-state[data-state="reconnecting"] strong,
+.live-feed-state[data-state="paused"] strong {
+  color: var(--warning);
+}
+.live-feed-state[data-state="offline"] strong,
+.live-feed-state[data-state="ended"] strong {
+  color: var(--danger);
+}
+.live-feed-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.live-feed-list li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
 }

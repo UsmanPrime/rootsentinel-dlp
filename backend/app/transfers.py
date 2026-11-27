@@ -7,6 +7,7 @@ from threading import Lock
 import time
 from sqlalchemy import select, func
 
+from . import winnowing_eval
 from .audit import AuditService, KeyRing
 from .transparency import SigningKeys
 from .db import now
@@ -15,9 +16,10 @@ from .gateway_models import AuditEvent, Incident, ReleaseAttempt, Transfer
 from .gateway_schemas import TransferView
 from .incidents import create_incident
 from .models import SessionRecord, User
-from .registry import lock_state
-from .scans import get_scan, run_scan
+from .registry import bound_lock_wait, is_lock_timeout, lock_state
+from .scans import get_scan, needs_winnowing, predecode, run_scan
 from .snapshots import SnapshotStore
+from .synthetic import require_consistent_seeds
 
 TRANSITIONS = {
     "SCANNING": {"ALLOWED", "BLOCKED", "ERROR"},
@@ -84,6 +86,7 @@ class Gateway:
         created = False
         try:
             with self.db.transaction() as s:
+                bound_lock_wait(s)
                 lock_state(s)
                 previous = s.scalar(select(Transfer).where(Transfer.actor_id == actor.id, Transfer.idempotency_key == idempotency_key))
                 if previous:
@@ -91,6 +94,7 @@ class Gateway:
                         raise DomainError("IDEMPOTENCY_CONFLICT", 409)
                     return self.view(s, actor, previous.id)
                 if actor.role == "VISITOR":
+                    require_consistent_seeds(s)
                     self.visitors.consume_submission(s, actor)  # per session cap and audit ceiling; refusals write nothing
                 pending = select(func.count()).select_from(Transfer).where(Transfer.state.in_(["SCANNING", "ALLOWED", "RELEASE_STARTED"]))
                 if s.scalar(pending) >= 20 or s.scalar(pending.where(Transfer.actor_id == actor.id)) >= 10:
@@ -106,32 +110,24 @@ class Gateway:
                 s.add(t); s.flush()
                 identifier = t.id
                 self.audit.append(s, "TRANSFER_SUBMITTED", actor.id, t.id, digest=digest, size=len(snapshot.data))
-            with self.db.transaction() as s:
-                lock_state(s)
-                t = self.owned(s, actor, identifier)
-                if t.state != "SCANNING":
-                    raise DomainError("TRANSFER_TRANSITION_DENIED", 409)
-                scan = run_scan(s, actor, filename, snapshot)
-                t.scan_id = scan.id
-                target = {"ALLOW": "ALLOWED", "BLOCK": "BLOCKED"}.get(scan.decision.outcome, "ERROR")
-                transition(t, target, scan.decision.reason)
-                if target == "ALLOWED":
-                    self.note_due(t.expires_at)  # under the registry lock; a rollback only costs one early pass
-                self.audit.append(s, "SCAN_COMPLETED", actor.id, t.id, scan_id=scan.id)
-                self.audit.append(s, "DECISION_" + target if target != "ERROR" else "TRANSFER_ERROR", actor.id, t.id,
-                    scan_id=scan.id, policy_id=scan.policy_id, registry_revision=scan.detection.registry_revision,
-                    digest=digest, size=len(snapshot.data), state=target,
-                    expires=t.expires_at.isoformat(timespec="microseconds").replace("+00:00", "Z"))
-                if target == "BLOCKED":
-                    create_incident(s, t, scan, self.audit)
-                result = self.view(s, actor, identifier)
+                prepare = needs_winnowing(s)
+            # The decode step of rs-policy-v4 is pure CPU on the upload: it runs here, after admission and before the
+            # transaction that takes the registry lock, so the lock covers the lookups and the writes only.
+            decoded = predecode(snapshot)
+            prepared = winnowing_eval.prepare(snapshot.data, decoded) if prepare else None
+            try:
+                result, target = self._evaluate_submission(actor, filename, snapshot, identifier, decoded, prepared)
+            except winnowing_eval.PreparationRequired:
+                prepared = winnowing_eval.prepare(snapshot.data, decoded)
+                result, target = self._evaluate_submission(actor, filename, snapshot, identifier, decoded, prepared)
             if target != "ALLOWED":
                 self.store.remove(snapshot.id)
             return result
-        except Exception:
+        except Exception as error:
             if created:
                 try:
                     with self.db.transaction() as s:
+                        bound_lock_wait(s)
                         lock_state(s)
                         t = s.scalar(select(Transfer).where(Transfer.snapshot_id == snapshot.id))
                         if t and t.state == "SCANNING":
@@ -139,7 +135,37 @@ class Gateway:
                             self.audit.append(s, "TRANSFER_ERROR", actor.id, t.id, reason="EVALUATION_FAILED")
                 finally:
                     self.store.remove(snapshot.id)
+            if is_lock_timeout(error):
+                # Waited the bounded time for the registry lock. Before the transfer exists this is a plain refusal that
+                # wrote nothing and charged nothing (the first transaction rolled back). After it (the second transaction)
+                # the transfer is already audited, so it ends in ERROR like any failed evaluation.
+                raise DomainError("SCAN_CAPACITY", 503) from None
             raise
+
+    def _evaluate_submission(self, actor, filename, snapshot, identifier, decoded, prepared):
+        with self.db.transaction() as s:
+            bound_lock_wait(s)
+            lock_state(s)
+            t = self.owned(s, actor, identifier)
+            if t.state != "SCANNING":
+                raise DomainError("TRANSFER_TRANSITION_DENIED", 409)
+            scan = run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared)
+            t.scan_id = scan.id
+            target = {"ALLOW": "ALLOWED", "BLOCK": "BLOCKED"}.get(scan.decision.outcome, "ERROR")
+            transition(t, target, scan.decision.reason)
+            if target == "ALLOWED":
+                self.note_due(t.expires_at)  # under the registry lock; a rollback only costs one early pass
+            self.audit.append(s, "SCAN_COMPLETED", actor.id, t.id, scan_id=scan.id)
+            details = dict(scan_id=scan.id, policy_id=scan.policy_id, registry_revision=scan.detection.registry_revision,
+                digest=t.file_sha256, size=t.file_size, state=target,
+                expires=t.expires_at.isoformat(timespec="microseconds").replace("+00:00", "Z"))
+            if scan.decision.reason == "CANARY_TOKEN_MATCHED":
+                # The chained event records that a canary fired (the ids are in the stored scan evidence).
+                details["reason"] = scan.decision.reason
+            self.audit.append(s, "DECISION_" + target if target != "ERROR" else "TRANSFER_ERROR", actor.id, t.id, **details)
+            if target == "BLOCKED":
+                create_incident(s, t, scan, self.audit)
+            return self.view(s, actor, identifier), target
 
     def release(self, actor, identifier):
         failure, data, snapshot_id = None, None, None

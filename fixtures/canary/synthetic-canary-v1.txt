@@ -1,0 +1,4 @@
+SYNTHETIC RootSentinel canary sample. Not a real document.
+Vendor reconciliation worksheet, internal use only (synthetic).
+Reference: RSC1-JI5F6XUJIFQDG4KSGQCXWEFMIY
+End of the synthetic canary sample.

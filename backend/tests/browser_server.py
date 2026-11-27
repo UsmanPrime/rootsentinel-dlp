@@ -6,6 +6,7 @@ state file is for the local Playwright test only; never publish it. Stop with Ct
 import json
 import os
 from pathlib import Path
+from random import Random
 import secrets
 import tempfile
 
@@ -16,12 +17,15 @@ import uvicorn
 from app.api import create_app
 from app.audit import AuditService, KeyRing
 from app.audit_keys import provision, provision_signing
-from app.bootstrap import activate_rule_set, mark_synthetic, seed_assets
+from app.bootstrap import (activate_base64_rule_set, activate_canary_rule_set, activate_rule_set, mark_synthetic, seed_assets,
+                           seed_synthetic_canary, system_actor)
 from app.transparency import SigningKeys
 from app.auth import HASHER
 from app.config import StoragePaths, validate_external_path
 from app.db import Database
+from app.feed import UVICORN_WS
 from app.models import User
+from app.registry import register
 from app.settings import Settings, SOURCE_ROOT
 
 
@@ -47,12 +51,21 @@ def main():
         command.upgrade(cfg, "head")
         password = secrets.token_urlsafe(32)
         db = Database(settings.database_url)
+        if os.environ.get("ROOTSENTINEL_BROWSER_WINNOWING") == "1":
+            actor = system_actor(db)
+            with db.transaction() as s:
+                register(s, actor, "Synthetic legacy excerpts", Random(51801).randbytes(22000))
+            command.downgrade(cfg, "0008")
+            command.upgrade(cfg, "head")
         if visitor:
-            # The synthetic seed assets and the content-defined rule set, as the hosted bootstrap leaves them.
+            # The synthetic seed assets, the synthetic canary and rule set rs-policy-v4, as the hosted bootstrap leaves them.
             audit = AuditService(KeyRing.load(key_file), settings.checkpoint_root, SigningKeys.load(signing_file))
             seed_assets(db, audit)
             mark_synthetic(db)
+            seed_synthetic_canary(db, audit)
             activate_rule_set(db, audit)
+            activate_canary_rule_set(db, audit)
+            activate_base64_rule_set(db, audit)
         with db.transaction() as s:
             s.add(User(username="browser-admin", role="ADMIN", password_hash=HASHER.hash(password)))
             # Isolated browser-only accounts share an ephemeral random credential.
@@ -64,7 +77,8 @@ def main():
             json.dump({"username": "browser-admin", "password": password}, handle)
         if os.name != "nt": credential_file.chmod(0o600)
         try:
-            uvicorn.run(create_app(settings), host="127.0.0.1", port=int(os.environ.get("ROOTSENTINEL_API_PORT", "8000")), access_log=False, proxy_headers=False)
+            uvicorn.run(create_app(settings), host="127.0.0.1", port=int(os.environ.get("ROOTSENTINEL_API_PORT", "8000")), access_log=False, proxy_headers=False,
+                        **UVICORN_WS)
         finally:
             credential_file.unlink(missing_ok=True)
 

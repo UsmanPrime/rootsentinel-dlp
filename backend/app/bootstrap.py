@@ -32,12 +32,13 @@ from .auth import HASHER, Principal
 from .db import Database, now
 from .errors import DomainError
 from . import profiles
-from .models import Asset, AssetVersion, PolicyVersion, RegistryState, SessionRecord, User
-from .policy import RULE_SET_V1, RULE_SET_V2, active_policy, new_policy
+from .canaries import SYNTHETIC_LABEL, SYNTHETIC_TOKEN, token_hash
+from .models import Asset, AssetVersion, CanaryToken, PolicyVersion, RegistryState, SessionRecord, User
+from .policy import RULE_SET_V1, RULE_SET_V2, RULE_SET_V3, RULE_SET_V4, active_policy, new_policy
 from .private_files import read_private
 from .registry import add_missing_profiles, lock_state, register
 from .settings import Settings
-from .synthetic import protected_sample, source_sample
+from .synthetic import protected_sample, seed_content, source_sample
 
 SYSTEM_USERNAME = "system-bootstrap"
 # Synthetic only. The first seed's bytes are the server-side "protected" transfer fixture, so the hosted
@@ -126,7 +127,11 @@ def system_actor(db: Database) -> Principal:
 def mark_synthetic(db: Database) -> int:
     """Flag the seed assets as the synthetic set that visitor scans match. Idempotent; assets are not append-only."""
     with db.transaction() as s:
-        return s.execute(update(Asset).where(Asset.label.in_(list(SEEDS)), Asset.synthetic.is_(False)).values(synthetic=True)).rowcount
+        lock_state(s)
+        verified = select(AssetVersion.asset_id).where(
+            AssetVersion.asset_id == Asset.id, AssetVersion.number == Asset.current_version, seed_content()
+        ).exists()
+        return s.execute(update(Asset).where(Asset.synthetic.is_(False), verified).values(synthetic=True)).rowcount
 
 
 def seed_assets(db: Database, audit: AuditService) -> dict:
@@ -190,6 +195,74 @@ def activate_rule_set(db: Database, audit: AuditService) -> bool:
     return True
 
 
+def seed_synthetic_canary(db: Database, audit: AuditService) -> bool:
+    """Register the public synthetic canary visitors use, once. It is data of this module, like the seed assets."""
+    digest = token_hash(SYNTHETIC_TOKEN)
+    with db.transaction() as s:
+        if s.scalar(select(CanaryToken.id).where(CanaryToken.token_hash == digest)) is not None:
+            return False
+    actor = system_actor(db)
+    with db.transaction() as s:
+        lock_state(s)
+        row = CanaryToken(label=SYNTHETIC_LABEL, token_hash=digest, synthetic=True, created_by=actor.id)
+        s.add(row)
+        s.flush()
+        audit.append(s, "CANARY_CREATED", actor.id, row.id, label=SYNTHETIC_LABEL)
+    return True
+
+
+def activate_canary_rule_set(db: Database, audit: AuditService) -> bool:
+    """Make rs-policy-v3 the active rule set, once, the way activate_rule_set did for v2: only while the active
+    policy is policy number 2, written by the bootstrap's own system identity with rule set rs-policy-v2.
+
+    Any other active policy was written by an administrator (or by an earlier run of this function) and is never
+    overridden here. A fresh deployment therefore ends on policy 3 (1, then 2, then 3); the live deployment, which
+    is on policy 2, gains policy 3 and one POLICY_CHANGED event."""
+    def untouched(s, state):
+        policy = s.get(PolicyVersion, state.policy_id) if state is not None else None
+        system = s.scalar(select(User.id).where(User.username == SYSTEM_USERNAME))
+        return policy is not None and system is not None and policy.number == 2 and policy.actor_id == system             and policy.rule_set == RULE_SET_V2
+    with db.transaction() as s:
+        if not untouched(s, s.get(RegistryState, 1)):
+            return False
+    actor = system_actor(db)
+    with db.transaction() as s:
+        state = lock_state(s)
+        if not untouched(s, state):
+            return False
+        previous = active_policy(s, state)
+        new = new_policy(s, state, previous, actor.id, threshold=previous.threshold,
+                         block_enabled=previous.block_enabled, rule_set=RULE_SET_V3)
+        audit.append(s, "POLICY_CHANGED", actor.id, new.id, policy_id=new.id)
+    return True
+
+
+def activate_base64_rule_set(db: Database, audit: AuditService) -> bool:
+    """Make rs-policy-v4 the active rule set, once, the way the earlier activations did: only while the active
+    policy is policy number 3, written by the bootstrap's own system identity with rule set rs-policy-v3.
+
+    Any other active policy was written by an administrator (or by an earlier run of this function) and is never
+    overridden here. A fresh deployment therefore ends on policy 4 (1, 2, 3, then 4); a deployment that is on
+    policy 2 gains policy 3 and policy 4 in one run, with one POLICY_CHANGED event each."""
+    def untouched(s, state):
+        policy = s.get(PolicyVersion, state.policy_id) if state is not None else None
+        system = s.scalar(select(User.id).where(User.username == SYSTEM_USERNAME))
+        return policy is not None and system is not None and policy.number == 3 and policy.actor_id == system             and policy.rule_set == RULE_SET_V3
+    with db.transaction() as s:
+        if not untouched(s, s.get(RegistryState, 1)):
+            return False
+    actor = system_actor(db)
+    with db.transaction() as s:
+        state = lock_state(s)
+        if not untouched(s, state):
+            return False
+        previous = active_policy(s, state)
+        new = new_policy(s, state, previous, actor.id, threshold=previous.threshold,
+                         block_enabled=previous.block_enabled, rule_set=RULE_SET_V4)
+        audit.append(s, "POLICY_CHANGED", actor.id, new.id, policy_id=new.id)
+    return True
+
+
 def anchor_checkpoint(db: Database, audit: AuditService):
     """Write a checkpoint for the current audit head. Checkpoints live on this container's disk only."""
     with db.transaction() as s:
@@ -222,7 +295,10 @@ def main(argv=None) -> int:
         print(f"assets: marked synthetic={mark_synthetic(db)}")
         print(f"assets: seeded={seeds['seeded']} existing={seeds['existing']}")
         print(f"profiles: seed assets given missing fingerprints={rebuild_seed_profiles(db, audit)}")
+        print(f"canary: synthetic sample registered={seed_synthetic_canary(db, audit)}")
         print(f"policy: rule set {RULE_SET_V2} {'activated' if activate_rule_set(db, audit) else 'not changed'}")
+        print(f"policy: rule set {RULE_SET_V3} {'activated' if activate_canary_rule_set(db, audit) else 'not changed'}")
+        print(f"policy: rule set {RULE_SET_V4} {'activated' if activate_base64_rule_set(db, audit) else 'not changed'}")
         anchor_checkpoint(db, audit)
         print("checkpoint: anchored for this container run (checkpoints are not durable across restarts)")
         return 0

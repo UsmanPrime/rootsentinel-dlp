@@ -1,6 +1,6 @@
 /* Base document rules. Tokens and components live in workspace.css and components.css. */
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 }
 * {
   box-sizing: border-box;

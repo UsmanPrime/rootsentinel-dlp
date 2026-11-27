@@ -19,6 +19,8 @@ for, so an earlier policy is always judged by its own rules.
 |---|---|---|
 | `rs-policy-v1` | `rs-fixed-sha256-v1` | `threshold`, `block_enabled` |
 | `rs-policy-v2` | `rs-fixed-sha256-v1` and `rs-cdc-gear-v1` | `threshold`, `block_enabled`, `cdc_threshold` |
+| `rs-policy-v3` | `rs-fixed-sha256-v1`, `rs-cdc-gear-v1` and the canary check `rs-canary-v1` | `threshold`, `block_enabled`, `cdc_threshold` |
+| `rs-policy-v4` | The same as v3, also on every base64 decoded segment of the upload | `threshold`, `block_enabled`, `cdc_threshold` |
 
 `rs-policy-v1` is the evaluation described below as it always was. Its behaviour, its tests and the
 cost of a scan under it are unchanged: the content-defined profile is not computed and its table is not
@@ -48,12 +50,95 @@ under v2 for the same reason. `qualifying_versions` lists the versions that met 
 `block_enabled: false` switches off both partial rules; an exact file still blocks. Missing profile
 evidence is never read as "no match".
 
+### rs-policy-v3
+
+`rs-policy-v3` is the `rs-policy-v2` rules with one rule in front: the canary token rule. It evaluates the same two
+asset profiles, reads `threshold`, `block_enabled` and `cdc_threshold` as v2 does, and also checks the content for
+registered canary tokens (see [canary-tokens](#canary-tokens-rs-canary-v1) below).
+
+| Priority | Condition | Result / reason |
+|---|---|---|
+| 1 | As above, and also: the canary evidence is missing | INDETERMINATE, `release_authorized: false` |
+| 2 | At least one registered, active canary token occurs in the content | BLOCK / `CANARY_TOKEN_MATCHED` |
+| 3 | The rs-policy-v2 rules, in their own order, decide | As in rs-policy-v2 |
+
+The canary rule ignores `block_enabled` and every threshold. A policy with block matching switched off still blocks a
+canary, and no role can bypass it: the same release rules apply as for any BLOCK, so a canary BLOCK never delivers.
+`qualifying_versions` keeps its meaning, the protected asset versions that qualified under the v2 rules, and is empty
+when none did. The decision does not say which canary fired: the canary ids are in the scan's profile evidence
+(profile `rs-canary-v1`), and the chained `DECISION_BLOCKED` event records `reason: CANARY_TOKEN_MATCHED`, so the fact that a canary
+fired is covered by the HMAC chain even though the ids are not. Other rules' results stay visible in the existing match
+and profile evidence. v1 and v2 decisions are byte for byte what they were, and neither looks at canaries.
+
+### Canary tokens (rs-canary-v1)
+
+A canary token is a unique marker planted in a decoy document. Its format is `RSC1-` followed by 26 characters of
+RFC 4648 base32 (uppercase, no padding) of 128 bits from the operating system's secure generator (the `secrets`
+module). The service stores only `H = SHA-256(b"rootsentinel-canary-v1\x00" + token)`. The token is shown once, at
+creation, together with a plain-text decoy document. It is never stored, logged, audited or returned again.
+
+Detection reads the whole content, not chunks, so no chunk boundary can split a token. One bytes regular
+expression finds candidates, each candidate is hashed, and the hashes are looked up among the active (not revoked)
+registered hashes. A candidate that is well formed but unregistered, or revoked, does not match. At most 10,000 distinct
+candidates are examined in one upload; more makes the scan INDETERMINATE (`EVIDENCE_LIMIT`), never ALLOW. The stored
+evidence of a match holds the canary id (in the fields `asset_id` and `version_id` of the existing match shape) and
+the byte offsets of up to 100 occurrences, with the true count in `matched_chunks`. It never holds the token or its hash.
+
+Visitor scans check only the synthetic canary (`synthetic: true`), so an upload by a visitor can never reveal whether a
+real token is registered: a real token and an unregistered one look the same to a visitor.
+
+### How rs-policy-v3 becomes active
+
+The same two ways as v2. An administrator chooses it in "Create policy version" or through `POST /api/v1/policies`. On
+the hosted demo, `python -m app.bootstrap` activates it after v2, once, as the next policy version with the system
+identity as its actor and the previous thresholds, and appends `POLICY_CHANGED`. It does so only while the active policy
+is policy number 2, written by the bootstrap's own system identity with rule set `rs-policy-v2`. A fresh deployment
+therefore ends on policy 3 (the migration's 1, then 2, then 3). The live deployment, which is on policy 2, gains policy 3
+and exactly one `POLICY_CHANGED` event. A policy written by an administrator is never overridden. An administrator can
+still choose an older rule set in a new policy version; that is an audited, ordinary policy change, and the canary rule
+applies only while a v3 policy is active.
+
+### rs-policy-v4
+
+`rs-policy-v4` runs the `rs-policy-v3` rules on the upload exactly as before, and then the same rules on everything
+decoded from it as base64 (see [detection](detection-spec.md#base64-decode-layer-rs-policy-v4)). It reads `threshold`,
+`block_enabled` and `cdc_threshold` as v3 does.
+
+| Priority | Condition | Result / reason |
+|---|---|---|
+| 1 | The rescan context is missing | INDETERMINATE, `release_authorized: false`. The rule set never decides on the upload alone |
+| 2 | A registered, active canary token occurs in the upload or in any decoded segment | BLOCK / `CANARY_TOKEN_MATCHED`. Ignores `block_enabled` and every threshold |
+| 3 | The upload, then a single decoded segment, then a depth aggregate qualifies under the v3 rules | BLOCK, with that layer's v3 reason (`EXACT_PROTECTED_FILE`, `BLOCK_THRESHOLD_MET` or `CDC_THRESHOLD_MET`) |
+| 4 | The decoder's size bound was exceeded and nothing blocked | BLOCK / `RESCAN_LIMIT_EXCEEDED`. Ignores `block_enabled`. Never ALLOW for content that was not fully scanned |
+| 5 | Otherwise | ALLOW / `NO_QUALIFYING_MATCH` |
+
+Each layer is held to the v3 thresholds on its own. A depth aggregate is the combination of the matches of all runs at one
+depth per protected asset version, judged by the same rules; it is how a file split into pieces below a threshold and
+encoded piece by piece is caught. Matched bytes are never added between the upload and a decoded layer, or between
+depths. The count is the one v3 uses on plain content: the bytes of the submitted data that matched, with repeated
+occurrences counted each time. `qualifying_versions` is the sorted union over every qualifying layer. The reason is the
+inner rule's, so a decoded exact copy reports `EXACT_PROTECTED_FILE`; the evidence entries with an `encoding` field show
+that it was found in base64, where, and how deep. The chained decision event is the same as for plain content, and records
+the reason but nothing about the encoding. Visitor scans match decoded segments against the synthetic assets and the
+synthetic canary only. v1, v2 and v3 decisions and evidence are byte for byte what they were: none of them decodes
+anything, and the new `encoding` field is left out of an entry that does not have it.
+
+### How rs-policy-v4 becomes active
+
+The same two ways as before. On the hosted demo, `python -m app.bootstrap` activates it after v3, once, as the next policy
+version with the system identity as its actor and the previous thresholds, and appends `POLICY_CHANGED`. It does so only
+while the active policy is policy number 3, written by the bootstrap's own system identity with rule set `rs-policy-v3`. A
+fresh deployment therefore ends on policy 4 (the migration's 1, then 2, 3 and 4), and the deployment that is on policy 2
+gains policies 3 and 4 in one start, with one `POLICY_CHANGED` event each. A policy written by an administrator is never
+overridden. No migration is involved: the rule set is a string of the existing policy table and the evidence is stored in
+the existing scan evidence column.
+
 ### Thresholds
 
 | Field | Default | Meaning |
 |---|---|---|
 | `threshold` | 1,024 | Fixed-block matched bytes per asset version. One whole block |
-| `cdc_threshold` | 2,048 | Content-defined matched bytes per asset version. Set only under `rs-policy-v2`; null under `rs-policy-v1` |
+| `cdc_threshold` | 2,048 | Content-defined matched bytes per asset version. Set under `rs-policy-v2`, `rs-policy-v3` and `rs-policy-v4`; null under `rs-policy-v1` |
 
 The default `cdc_threshold` is deliberately conservative: it equals the profile's normal chunk size and
 twice the fixed default, so one chunk below the normal size never blocks on its own. With it, every
@@ -105,3 +190,51 @@ enforced separately ([transfer specification](transfer-spec.md)). A database fai
 rolls back the evaluation; the API returns an explicit error, but cannot promise to
 persist that failure in an unavailable database. Authenticated audit integrity is
 specified in the [audit specification](audit-spec.md).
+
+## Winnowing policy and activation
+
+`rs-policy-v5` applies v4 rules first. A registered canary in the upload
+or decoded content retains precedence. If v4 would allow the submission,
+winnowing can block when partial matching is enabled. One protected
+version must share at least four distinct selected fingerprints and reach
+the configured destination coverage threshold, initially 2,048 bytes.
+The upload and each distinct decoded segment are checked independently.
+Each decode depth also combines disjoint runs. For a protected version,
+one interpretation of an encoded run is selected by covered bytes, then
+distinct fingerprints, then contributing runs, with discovery order
+resolving ties. Nested descendants of competing outer alignments stay
+separate when choosing that interpretation. Depth coverage uses the
+combined lengths of the chosen contributing runs. Identical bytes in
+separate disjoint runs can add destination coverage. A digest is counted
+once per protected version and evaluated layer or depth.
+
+A winnowing resource limit yields `INDETERMINATE` with `WINNOWING_LIMIT`
+when no existing rule has blocked. An incomplete registry yields
+`WINNOWING_BACKFILL_REQUIRED` under the same conditions. A gateway
+submission with either decision enters `ERROR` and cannot release.
+
+1. Apply migration `0009`. Inspect the latest version of each active
+   protected asset in Protected assets. Record the asset identifier and
+   version number for every incomplete profile.
+2. As an administrator, backfill each incomplete version with its original
+   file. The server verifies the version number, size and SHA-256 before
+   writing the immutable records and an audit event in one transaction.
+   If original bytes are unavailable, keep v4 active while the asset owner
+   resolves that version through the normal registry workflow.
+3. Create a policy version selecting `rs-policy-v5`. Review the existing
+   thresholds as well as the winnowing threshold. Activation requires all
+   current, nonretired versions to be complete. Startup and migration
+   leave activation to the administrator.
+4. To roll back, create another audited policy version selecting
+   `rs-policy-v4` with the intended thresholds. Resubmit pending transfers
+   for evaluation. Keep migration `0009` in place to retain policy and
+   scan history.
+
+Each version stores at most 32,768 distinct SHA-256 digests. The global
+limit of 500,000 also includes retired and superseded versions. Near the
+limit, budget roughly 200–300 MiB for PostgreSQL digest rows and their two
+indexes, depending on page fill and version distribution. This planning
+estimate excludes other tables, WAL and backups. Check actual
+`pg_total_relation_size` and available Neon storage before increasing the
+quota. A quota refusal rolls back the registry mutation. Retirement
+does not reclaim immutable fingerprint rows.

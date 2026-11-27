@@ -5,8 +5,13 @@ import { Hash, Status } from "./ui";
 import { CoverageBar } from "./CoverageBar";
 import {
   CDC_PROFILE,
+  WINNOWING_PROFILE,
+  canaryMatches,
   coverageShare,
+  decodedEvidence,
+  decodedSentence,
   matchedBlockCount,
+  omittedDecoded,
   profileEvidence,
 } from "./Verdict";
 import { useSession } from "../lib/session";
@@ -14,9 +19,14 @@ import { useSession } from "../lib/session";
 export function Evidence({ scan }: { scan: ScanView }) {
   const { auth } = useSession();
   const privileged = auth!.user.role !== "EMPLOYEE";
+  const canary = canaryMatches(scan);
+  const decoded = decodedEvidence(scan);
   // Present only when the policy that judged this scan evaluated the content-defined profile.
   const content = profileEvidence(scan).find(
     (profile) => profile.profile_id === CDC_PROFILE,
+  );
+  const winnowing = profileEvidence(scan).find(
+    (profile) => profile.profile_id === WINNOWING_PROFILE,
   );
   return (
     <div className="evidence">
@@ -49,6 +59,73 @@ export function Evidence({ scan }: { scan: ScanView }) {
       </div>
       <Hash value={scan.detection.manifest.file_sha256} />
       <Hash label="Merkle root" value={scan.detection.manifest.merkle_root} />
+      {canary.length > 0 && (
+        <>
+          <h3>
+            Canary token matches <span className="count">{canary.length}</span>
+          </h3>
+          <ul className="profile-list">
+            {canary.map((match) => (
+              <li key={match.asset_id}>
+                Canary <code>{short(match.asset_id)}</code> found{" "}
+                {match.matched_chunks} time
+                {match.matched_chunks === 1 ? "" : "s"}, first at byte{" "}
+                {match.intervals[0]?.[0].toLocaleString() ?? "unknown"}. The
+                token is never stored or shown.
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {decoded.length > 0 && (
+        <>
+          <h3>
+            Found inside base64 <span className="count">{decoded.length}</span>
+          </h3>
+          <p className="tiny muted">
+            The file contains base64 encoded text. It was decoded, up to two
+            levels deep, and the decoded bytes were matched like any file. Byte
+            runs below count inside the decoded content, not in the submitted
+            file. Every segment is judged on its own, and the segments of one
+            depth are also judged together.
+          </p>
+          <ul className="profile-list decoded-list">
+            {decoded.map((entry, index) => (
+              <li key={index} data-aggregate={entry.encoding?.aggregate}>
+                {decodedSentence(entry)}{" "}
+                {entry.matches.slice(0, 3).map((match) => (
+                  <span key={match.version_id} className="tiny muted">
+                    {entry.profile_id === "rs-canary-v1"
+                      ? `Canary ${short(match.asset_id)}.`
+                      : privileged
+                        ? `Asset ${short(match.asset_id)}, ${bytes(match.matched_bytes)}.`
+                        : `Protected reference ${short(match.asset_id)}.`}{" "}
+                  </span>
+                ))}
+                {entry.profile_id === WINNOWING_PROFILE &&
+                  entry.matches.slice(0, 3).map((match) => (
+                    <span className="tiny muted" key={match.version_id}>
+                      {match.distinct_fingerprints} distinct fingerprints
+                      {match.intervals.length
+                        ? ` at decoded byte ranges ${match.intervals
+                            .slice(0, 8)
+                            .map(([begin, end]) => `[${begin}, ${end})`)
+                            .join(", ")}`
+                        : ""}
+                      .{" "}
+                    </span>
+                  ))}
+              </li>
+            ))}
+          </ul>
+          {omittedDecoded(scan) > 0 && (
+            <p className="tiny muted">
+              {omittedDecoded(scan)} further decoded entries are not shown. They
+              were judged: the decision does not depend on what is shown.
+            </p>
+          )}
+        </>
+      )}
       <h3>
         Fixed-block matches{" "}
         <span className="count">{scan.detection.matches.length}</span>
@@ -164,6 +241,51 @@ export function Evidence({ scan }: { scan: ScanView }) {
                   .join(", ")}
                 . Display bounded to 20 runs. Shared chunks do not establish
                 unique ownership.
+              </p>
+            </details>
+          ))}
+        </>
+      )}
+      {winnowing && (
+        <>
+          <h3>
+            Winnowing matches{" "}
+            <span className="count">{winnowing.matches.length}</span>
+          </h3>
+          <p className="tiny muted">
+            Coverage measures destination bytes covered by selected matching
+            fingerprints. Byte ranges include the start and exclude the end.
+          </p>
+          {!winnowing.matches.length && (
+            <p className="muted">
+              No selected fingerprint matched the registry.
+            </p>
+          )}
+          {winnowing.matches.slice(0, 20).map((match) => (
+            <details className="match" key={match.version_id}>
+              <summary>
+                <span>
+                  {bytes(match.matched_bytes)} covered ·{" "}
+                  {match.distinct_fingerprints} distinct fingerprints
+                </span>
+              </summary>
+              <p>
+                {privileged ? (
+                  <Link to={`/assets/${match.asset_id}`}>
+                    Protected asset {short(match.asset_id)}
+                  </Link>
+                ) : (
+                  <>Protected reference {short(match.asset_id)}</>
+                )}{" "}
+                · version <code>{short(match.version_id)}</code>
+              </p>
+              <CoverageBar share={coverageShare(match)} />
+              <p className="tiny muted">
+                Covered byte ranges{" "}
+                {match.intervals
+                  .slice(0, 20)
+                  .map(([begin, end]) => `[${begin}, ${end})`)
+                  .join(", ")}
               </p>
             </details>
           ))}

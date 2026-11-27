@@ -1,0 +1,3 @@
+# Reviewed inline bandit suppressions (# nosec comments). One entry per line: path | rule | review date | reason
+# The entry covers that rule in that file. A nosec comment with no entry here, or without a rule ID, fails the gate.
+scripts/demo_agent.py | B310 | 2026-12-20 | Both urlopen calls probe health using the fixed loopback URL of the disposable demo gateway

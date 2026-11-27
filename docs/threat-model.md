@@ -1,5 +1,18 @@
 # Implemented threat model
 
+## Final release boundaries
+
+| Exposure | Control | Residual risk |
+|---|---|---|
+| Encoded or edited copies | Versioned fixed SHA-256, FastCDC, canary, base64 and Winnowing rules | Byte transforms and unsupported formats can erase useful evidence |
+| Receipt misuse | Authorization and audit correlation for receipt verification. Separate owner and single-use checks for release | A receipt depends on the service's shared secret and retained audit evidence |
+| Audit export disclosure or overload | ADMIN authorization, exact origin, CSRF, verification and commit before delivery, visitor exclusion, fixed projection, one concurrent export per worker | Authorized recipients can redistribute the projected metadata. Independent verification requires the audit evidence workflow |
+| Overstated detection coverage | Synthetic labels, separate raw and policy results, published latency boundaries and denominator definitions | A classroom corpus cannot establish accuracy on production data |
+
+The gateway supplies no network destination or adversary attribution from a
+content match. The encoded-file ATT&CK reference is limited to the deliberate
+synthetic scenario in the [evaluation](security-evaluation.md).
+
 The system evaluates authenticated uploads and enforces bounded single-use
 downloads through its controlled gateway, locally and on the hosted demo. The product context and trust-boundary
 diagram are in [architecture](architecture.md); this document specifies today's controls.
@@ -35,14 +48,15 @@ flowchart LR
 | Traversal/filename injection | Strict display labels, generated tempfile name, no supplied storage paths | Not a hostile local filesystem admission adapter |
 | Mutable upload source | One streamed temporary copy becomes immutable bytes; original never reread | Client can upload arbitrary bytes; no producer authenticity |
 | Partial/oversized upload | Count actual bytes against the configurable upload cap, 60-second intake timeout, declared-length consistency, cleanup | Process crash may leave platform-dependent temporary files; no secure erasure claim |
-| Memory/query amplification | Upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 10 MiB), two intake slots, batched indexed lookup, evidence caps, bounded pages | Sustained authenticated traffic can exhaust disk metadata; operator quotas/retention later |
+| Memory/query amplification | Upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 1 MiB, at most 2 MiB, because a worst case scan costs about 65 MiB per MiB of input), two intake slots, batched indexed lookup, evidence caps, bounded pages | Sustained authenticated traffic can exhaust disk metadata; operator quotas/retention later |
+| Availability on small hosting (one worker, 0.15 CPU, 512 MB) | The decode step runs in a worker thread and before the registry lock; two intake slots, a third upload is refused at once (503, `Retry-After: 5`); the registry lock wait is bounded at 15 seconds on both databases; the decode total is bounded and a larger one is blocked; `/health` makes no database call and answers on the event loop; visitors upload at most 64 KiB | An authenticated user can keep both slots busy and so refuse other uploads for the length of a scan (up to about 5 to 7 seconds for a 1 MiB worst case input on the hosted plan); the interpreter is shared, so other requests slow down while a decode runs (measured: `/health` about 40 ms instead of 1 ms); no per-account scan quota |
 | Historical changes | Immutable-version DB triggers and immutable persisted evaluations | DBA can disable triggers; HMAC verification detects covered event tampering without keys |
 | Concurrent policy/registry edit | Shared state transaction lock and optimistic version preconditions | Serialized writes limit throughput |
 | Infrastructure failure | Rollback and INDETERMINATE response, never authorized release | Unavailable DB cannot persist its own failure |
 | Logs disclose input | Allowlisted errors, hidden SQL parameters, no body logging; sentinel tests | Operator/infrastructure logs still need review |
 | Public upload exposure | Default `public_demo` mode denies all operational API routes; the hosted demo has no anonymous access (operator-provisioned accounts only) | An anonymous visitor mode with synthetic fixtures is an open decision and is not implemented |
 | Shifted content, or content with bytes inserted or removed | Closed under policy rule set `rs-policy-v2`: the content-defined profile `rs-cdc-gear-v1` finds the chunks behind the change (`test_profiles.py`, `test_cdc.py`). Open under `rs-policy-v1`, where the miss is still asserted | Needs an asset version that carries content-defined chunks; repetitive content without a cut point and files of very few chunks can still be missed; see the [detection specification](detection-spec.md#testable-limitations) |
-| Re-encoded or compressed content (line endings, UTF-16, base64, zlib, archives) | Not detected by either profile; reproducible limitation tests | Open until a normalising winnowing profile exists. No decoding and no semantic analysis |
+| Re-encoded or compressed content (line endings, UTF-16, zlib, archives) | Not detected by either profile; reproducible limitation tests. Base64 is decoded under `rs-policy-v4` (see the base64 delta below) | Open until a normalising winnowing profile exists. No semantic analysis |
 | Chosen chunk boundaries | The gear table is public, so a sender can predict the cut points of a file. Minimum 512 and maximum 8,192 bytes bound every chunk; evidence caps bound lookups | A sender who edits inside every chunk defeats chunk matching, as editing every block defeats block matching |
 | Transfers outside this application | No claim of prevention | All other network/OS exfiltration paths remain possible |
 
@@ -75,8 +89,7 @@ application table or defeat a compromised key/host. Tail truncation needs an ind
 trusted checkpoint. Pre-Phase-03 records have no retroactive HMAC guarantee. Runtime and
 checkpoint failures may deny service; safety is prioritized over automatic retries.
 
-Resource limits: upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 10 MiB, 1 MiB on the
-hosted demo), two processing slots, 20 pending snapshots globally, ten per account,
+Resource limits: upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 1 MiB, at most 2 MiB), two processing slots, 20 pending snapshots globally, ten per account,
 `ROOTSENTINEL_TRANSFER_RATE_PER_MINUTE` transfer attempts per account per minute (default 30,
 10 on the hosted demo) and 120 globally, 20,000 audit events.
 Deployment is one worker; restart clears in-memory rate buckets. Analysis notes are
@@ -149,7 +162,7 @@ independent of this surface.
 | Audit stream filled or fail-closed | Hosted per-account transfer limit (10 per minute in `render.yaml`; the code default is 30), 1 MiB upload cap, the smoke test prints the sequence number; the audit still fails closed at 20000 events | Only authenticated accounts can add events, but a leaked class password can still exhaust the stream; recovery means a new database |
 | Free-tier restarts and sleep | Restart recovery marks interrupted transfers `ERROR` or `DELIVERY_UNKNOWN`; a vanished snapshot makes release fail closed | In-flight demonstrations can be lost; retained snapshots and checkpoints are not durable |
 | Audit rewrite after a restart | The HMAC chain and the key held only by the app host; signed tree heads stored in the database: at startup the tree is rebuilt and must match the latest head, or every audited action is refused (`test_transparency_log.py`) | Truncation or rollback **that also removes the stored heads** is not detected by the gateway itself; it is detected by any party that kept an earlier head outside the database (browser tab, `scripts/witness.py`, an exported bundle). Not forensic evidence. |
-| Uploaded content | Authenticated accounts only; 1 MiB on the hosted demo (code default 10 MiB); never executed or decompressed; removed on BLOCK, release or expiry; the interface asks for synthetic data | The reminder is not a control: a user can still upload real data, and chunk hashes and the label persist in the database |
+| Uploaded content | Authenticated accounts only; 1 MiB by default and on the hosted demo (2 MiB at most); never executed or decompressed; removed on BLOCK, release or expiry; the interface asks for synthetic data | The reminder is not a control: a user can still upload real data, and chunk hashes and the label persist in the database |
 | Supply chain | Locked Python and Node dependencies; every Python pin carries SHA-256 hashes, so pip refuses a changed file or an unlisted package; base images pinned by tag | Hashes are those published by the package index at lock time, not an attestation of the source; no image digests |
 
 Gateway invariants are re-asserted in the hosted configuration (`test_hosted_*`): a scan ALLOW is not a release credential, release
@@ -186,3 +199,71 @@ it says nothing about what happened outside the gateway.
 | Session abuse (fixation, role change) | server issued tokens, no role change route, kill switch ends live sessions | none beyond the normal session model |
 | Flood of entries | per address and global caps, 429 before any database work for the per address limit | the per address limit is in memory and resets on restart; the database caps do not |
 | Idle cost | no timer; cleanup is lazy and bounded; an idle process makes no database call | none |
+
+## Canary tokens (delta)
+
+What canary tokens (rule set `rs-policy-v3`) add to the gateway, and what they do not. Behaviour is in
+[canary tokens](canary-tokens.md) and the [policy specification](policy-spec.md#rs-policy-v3).
+
+| Threat | Control (test) | Residual risk |
+|---|---|---|
+| A decoy's content leaves through the gateway | Any registered, active token in the whole content blocks, whatever the thresholds or the partial matching switch (`test_a_registered_token_blocks_wherever_it_sits`, `test_the_canary_rule_ignores_block_enabled_and_keeps_the_meaning_of_qualifying_versions`) | Only plain text is found, and only when the policy is `rs-policy-v3` |
+| A token is split across a chunk boundary to avoid detection | The whole content is searched, not chunks (`test_a_token_that_straddles_a_content_defined_chunk_boundary_is_found`) | None for contiguous text |
+| The service leaks the token | Only a domain separated SHA-256 is stored; the token is shown once; no table, audit payload, log line or scan evidence holds it (`test_create_shows_the_token_once_and_never_returns_it_again`, `test_the_decoy_itself_blocks_and_the_evidence_holds_no_token_and_no_hash`) | The operator who creates a canary holds the token and the decoy |
+| A token is written into the audit trail through the label | Labels allow `A-Za-z0-9._-` only and refuse `RSC1` in any case (`test_label_rules`, `test_the_token_cannot_reach_an_audit_event_through_the_label`) | None known |
+| A visitor learns which tokens are registered | Visitor scans check only the synthetic canary; a real token and an unregistered one give the same answer (`test_a_visitor_matches_only_the_synthetic_canary`) | The synthetic token is public by design |
+| A canary block is released or bypassed | The block follows the normal BLOCK path: no release, no role bypass, an incident of severity HIGH (`test_a_canary_block_never_delivers_and_admins_have_no_bypass`) | An administrator can choose an older rule set in a new, audited policy version |
+| A canary is edited or removed to hide a hit | Append-only except one revocation: the trigger allows only `revoked_at` NULL to a value with every other column unchanged, and refuses deletes (`test_table_has_no_plaintext_column_and_is_revoke_only`) | A database owner can drop the trigger, as with every append-only table |
+| A flood of look-alike strings exhausts the scan | At most 10,000 distinct candidates per upload, then INDETERMINATE (`test_too_many_candidates_fail_closed`); the scan time added is about 0.3 ms per MiB | None added |
+| Re-encoding, compression, retyping, screenshots | Not controlled, except base64 under rule set `rs-policy-v4` (see below). Documented in the limitations of [canary tokens](canary-tokens.md#limitations) | Content in UTF-16 or archives passes, and so does base64 under an older rule set |
+
+## Base64 decode layer (delta)
+
+What rule set `rs-policy-v4` adds, and what it does not. Behaviour is in the [detection specification](detection-spec.md#base64-decode-layer-rs-policy-v4)
+and the [policy specification](policy-spec.md#rs-policy-v4).
+
+| Threat | Control (test) | Residual risk |
+|---|---|---|
+| A protected file or a canary is base64 encoded to pass the raw byte match | Encoded runs are decoded and every decoded segment is matched like a file (`test_every_encoded_variant_is_allowed_by_v3_and_blocked_by_v4_with_the_right_reason_and_span`) | Other encodings, compression and encryption are not decoded |
+| The encoding is varied: URL-safe alphabet, MIME or PEM wrapping, a data URI, a JSON or XML string, nesting, leading junk glued to the run | Each is a run or an alignment variant (`tests/test_rescan_decoder.py`) | Junk inside the run, escapes such as `\/` in JSON, and runs below 32 characters |
+| A file is cut into pieces below the threshold, each piece encoded alone | The matches of all runs at one depth are judged together (`test_a_file_split_into_pieces_each_below_threshold_is_blocked_by_the_depth_aggregate`) | Pieces in separate files or fields, or pieces too short to be a run |
+| A match is double counted | Each layer is judged on its own, depths are never combined, alignment variants of one run are alternatives, identical segments are counted once per run (`test_thresholds_are_never_summed_between_depths`) | None known |
+| Encoding is nested deeper than the decoder looks | Depth 3 is not decoded; the test pins it (`test_depth_three_is_not_decoded_a_documented_limitation`) | Open by design |
+| A crafted upload exhausts memory or time | The decoded total is bounded; beyond it the decision is BLOCK `RESCAN_LIMIT_EXCEEDED`, never ALLOW (`test_exceeding_the_decoder_bound_blocks_with_its_own_reason_and_never_allows`). The number of queries does not depend on the number of segments (`test_the_number_of_queries_does_not_depend_on_the_number_of_layers`) | A scan of the largest allowed upload is slow on a small host; see the scan time table |
+| Decoded bytes leak into logs, audit events, responses or tables | The decoder logs nothing, evidence holds hashes, offsets and spans only (`test_decoded_bytes_appear_in_no_log_audit_event_response_or_table`) | None known |
+| A visitor learns what real assets or canaries exist through decoded content | Decoded segments are matched against synthetic assets and the synthetic canary only (`test_a_visitor_upload_with_an_encoded_real_asset_does_not_match_and_synthetic_encoded_content_does`) | The synthetic set is public by design |
+| An encoded copy is released | The block follows the normal BLOCK path: no release, no role bypass (`test_a_v4_block_never_delivers_cannot_be_released_and_admins_have_no_bypass`) | An administrator can choose an older rule set in a new, audited policy version |
+| Trimming the evidence hides the reason | The decision is computed on everything and trimmed only afterwards (`test_trimming_the_evidence_never_changes_the_decision`) | A decoded entry that qualified can be among the entries not shown; the omitted count says so |
+
+## Live feed (delta)
+
+What the live feed (`GET /api/v1/feed` upgraded to a WebSocket, [API](api.md#live-feed)) adds, and what it does not. The feed
+tells signed-in administrators and analysts that an audit event was committed. It is not the record, takes part in no
+decision or release, and is never a credential. Code: `backend/app/feed.py`, `backend/app/feed_api.py`,
+`frontend/src/lib/feed.ts`.
+
+| Threat | Control (test) | Residual risk |
+|---|---|---|
+| Cross-site WebSocket hijacking: a page on another site opens the feed with the analyst's cookie | Before accept, `RequestGuard` requires an Origin exactly equal to `ROOTSENTINEL_ORIGIN`; a missing, `null`, differently cased, longer or other-port Origin is refused before any session lookup (`test_a_wrong_origin_is_refused_before_accept_and_before_any_session_check`, `test_a_missing_origin_is_refused`). The Host check and the public-mode gate apply as for HTTP (`test_a_foreign_host_is_refused`, `test_public_demo_mode_refuses_the_feed`). SameSite=Strict on the cookie is defence in depth | A non-browser client can send any Origin, but it then needs a valid session cookie as well |
+| Handshake without a valid session | The session cookie used by REST, checked before accept with one read: no cookie, expired, revoked and disabled accounts are refused and receive no data (`test_no_cookie_is_refused_before_accept`, `test_an_expired_session_is_refused`, `test_a_revoked_session_is_refused`, `test_a_disabled_account_is_refused`). No token or session id is ever put in the URL | The browser sees only a failed handshake; the interface asks `/auth/session` once to tell signed out from refused |
+| Wrong role | ADMIN and ANALYST only, the roles that can read `GET /audit/events`; EMPLOYEE and VISITOR are refused before accept; the route is in the authorization matrix and not in the visitor allowlist (`test_websocket_authorization_matrix`, `test_every_websocket_route_has_an_access_rule`, `test_a_visitor_is_refused_and_the_route_is_not_on_the_visitor_allowlist`, `browser_live_feed.py`) | None added |
+| Data exposure | One allowlist per event kind: sequence, kind, time, actor kind (ACCOUNT, VISITOR or SYSTEM), resource id, and only `state`, `reason` and `policy_id` where the kind carries them. No digest, size, MAC, actor id, label, scan or incident id, content, token, key material, address, session or CSRF value (`test_the_message_has_exactly_the_allowed_keys`, `test_no_forbidden_field_or_value_reaches_a_message` for all 26 kinds, the canary and release tests, `browser_live_feed.py` checks every frame) | The timing of events is visible to the roles that can already read them |
+| The feed is taken as the truth | Messages are sent only after the outermost commit; a rolled-back transaction or savepoint sends nothing; every message carries the audit sequence; the client fills gaps from `GET /audit/events` (`test_a_failed_append_transaction_publishes_nothing`, `test_a_rolled_back_savepoint_publishes_nothing_of_its_own_and_keeps_the_outer_events`, `test_a_gap_from_an_event_the_hub_never_saw_is_filled_by_the_rest_resync`, `feed.test.ts`) | A dropped message delays the panel until the next heartbeat or resync; the audit page is the record |
+| A feed fault changes enforcement | Staging is a dict in memory; the hand-off is `call_soon_threadsafe`; no hook can raise into a transaction; a broken publisher, a broken delivery or full queues leave decisions and audit rows identical (`test_feed_faults_change_no_decision_and_no_audit_row`, `test_a_staging_fault_never_fails_the_append`, `test_a_publisher_that_raises_never_fails_the_committed_transaction`, `test_publishing_after_the_loop_closed_is_harmless`) | None known |
+| Denial of service on a 512 MB, 0.15 CPU, one-worker host | 32 connections in all, 4 per account, 8 per client address; 20 attempts per address and 60 in all per minute, checked before the session read; 64 queued messages per connection, then closed with 4409 (resync); inbound messages of 256 bytes at most (1 KiB at the server), only `{"type":"ping"}`, 5 per 10 s; 75 s idle limit; protocol ping every 25 s; compression off; refusals write no audit event (`test_caps_refuse_with_try_later`, `test_connection_attempts_are_rate_limited_before_the_session_check`, `test_a_slow_consumer_is_closed_with_resync`, `test_an_oversized_inbound_message_closes`, `test_an_inbound_flood_closes`, `test_a_refusal_writes_no_audit_event`) | All limits are in memory for one worker and reset on restart. The per-address limits key on the same client address as the sign-in limiter; if the edge does not set the client header on WebSocket upgrades, every handshake shares one key, so the per-address limits act as global ones (the global cap still holds) |
+| A session that ends keeps receiving events | Sign-out and a replacing sign-in close that session's sockets in process; expiry closes at the session's end time without a database call; every connection is re-authenticated at least every 15 minutes (`test_sign_out_closes_that_sessions_socket_only`, `test_signing_in_again_closes_the_replaced_sessions_socket`, `test_session_expiry_closes_the_socket_without_a_database_call`, `test_the_lifetime_limit_asks_the_client_to_reconnect`) | A password, role or account change made with `app.cli` or the bootstrap runs in another process and cannot notify this one: it takes effect at the next handshake, within 15 minutes (`test_a_role_change_takes_effect_at_the_next_handshake`) |
+| Idle cost (Render hours, Neon compute) | Heartbeats, timers and pings stay in process: 8 connected idle clients over a simulated idle hour make no database call (`test_idle_connected_clients_make_no_database_call`). The interface closes the feed when the tab is hidden and after 30 minutes without input, and reconnects only on request (`feed.test.ts`, `LiveFeed.test.tsx`) | Each handshake reads the session once, so an open feed reconnecting every 15 minutes wakes the database that often. Client pings are inbound messages, which keep a free Render instance awake while a feed is open |
+| Script injection through event fields | The panel renders text nodes only; the interface has no `innerHTML` or `dangerouslySetInnerHTML`; the CSP stays without `unsafe-inline` and names the exact WebSocket origin in `connect-src` (`LiveFeed.test.tsx`, `test_the_csp_header_names_the_exact_websocket_origin_and_nothing_wider`, `browser_live_feed.py`) | None known |
+| A socket outlives the server or a test | Shutdown closes every socket with 1001 before the lifespan ends; a cancelled connection always unregisters; the test suite's leak check fails a module that leaves a lifespan, a socket or a test portal running (`test_shutdown_closes_every_socket_with_going_away_before_the_lifespan_ends`, `test_a_cancelled_connection_still_unregisters_frees_the_caps_and_gets_no_events`, `test_leak_check.py`) | Under uvicorn, a SIGTERM makes the server close open sockets itself (code 1012) before the lifespan runs; the interface reconnects after the restart |
+
+In the server process, a bounded admission ticket spans the session read and socket registration. A session
+revocation invalidates overlapping tickets and cuts off matching registered sockets before the database commit.
+That cutoff prevents new queue entries and new send permissions for hello, heartbeats and already queued events.
+A send that acquired permission before the cutoff may still complete. The cutoff holds even if the asynchronous close
+is delayed. A successful revocation closes with 4401. A rolled back revocation can require a reconnect because the
+interrupted feed may have missed events. Neither path changes an independent session for the same user. The admission
+and delivery guard adds no database calls, and does not coordinate with separate server, CLI or bootstrap processes.
+
+Known limitation found while testing the feed, not changed by it: the audit service's in-memory transparency tree counts a
+released savepoint as committed. The application uses no savepoints; if one were added and its outer transaction rolled
+back, the next append would be refused with `AUDIT_LOG_ROLLBACK` (fails closed).

@@ -41,6 +41,32 @@ export type BlockEvidence = {
   "source_indices": Array<number>;
 };
 
+export type CanaryCreated = {
+  "created_at": string;
+  "decoy": string;
+  "id": string;
+  "label": string;
+  "revoked_at": (string | null);
+  "synthetic": boolean;
+  "token": string;
+};
+
+export type CanaryInput = {
+  "label": string;
+};
+
+export type CanaryPage = {
+  "items": Array<CanaryView>;
+};
+
+export type CanaryView = {
+  "created_at": string;
+  "id": string;
+  "label": string;
+  "revoked_at": (string | null);
+  "synthetic": boolean;
+};
+
 export type ChunkView = {
   "index": number;
   "length": number;
@@ -74,6 +100,18 @@ export type DetectionView = {
   "matches": Array<MatchView>;
   "profiles"?: Array<ProfileEvidence>;
   "registry_revision": number;
+};
+
+export type EncodingInfo = {
+  "aggregate"?: boolean;
+  "decoded_length"?: (number | null);
+  "depth": number;
+  "encoded_span"?: ([number, number] | null);
+  "encoding"?: "base64";
+  "occurrences"?: number;
+  "omitted_after"?: number;
+  "shift"?: (number | null);
+  "variant"?: ("standard" | "url-safe" | null);
 };
 
 export type ErrorDetail = {
@@ -191,8 +229,9 @@ export type PolicyInput = {
   "block_enabled"?: boolean;
   "cdc_threshold"?: (number | null);
   "expected_version": string;
-  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | null);
+  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | "rs-policy-v4" | "rs-policy-v5" | null);
   "threshold"?: number;
+  "winnowing_threshold"?: (number | null);
 };
 
 export type PolicyPage = {
@@ -210,10 +249,12 @@ export type PolicyView = {
   "number": number;
   "rule_set"?: string;
   "threshold": number;
+  "winnowing_threshold"?: (number | null);
 };
 
 export type ProfileEvidence = {
   "chunk_count": number;
+  "encoding"?: (EncodingInfo | null);
   "matches": Array<ProfileMatch>;
   "profile_id": string;
 };
@@ -221,6 +262,7 @@ export type ProfileEvidence = {
 export type ProfileMatch = {
   "asset_id": string;
   "coverage": Coverage;
+  "distinct_fingerprints"?: (number | null);
   "intervals": Array<[number, number]>;
   "matched_bytes": number;
   "matched_chunks": number;
@@ -240,6 +282,28 @@ export type ProofView = {
   "siblings": Array<string>;
   "spec_version": number;
   "tree_size": number;
+};
+
+export type ReceiptPayload = {
+  "audit_stream_id": string;
+  "decision_event_id": string;
+  "decision_sequence": number;
+  "file_sha256": string;
+  "file_size": number;
+  "key_id": string;
+  "outcome": "DECISION_ALLOWED" | "DECISION_BLOCKED" | "STREAM_FINISHED" | "DELIVERY_UNKNOWN";
+  "outcome_event_id": string;
+  "outcome_sequence": number;
+  "policy_version_id": string;
+  "registry_revision": number;
+  "scan_id": string;
+  "timestamp": string;
+  "transfer_id": string;
+  "version": number;
+};
+
+export type ReceiptVerification = {
+  "valid": boolean;
 };
 
 export type ScanPage = {
@@ -272,6 +336,11 @@ export type TransferPage = {
   "items": Array<TransferSummary>;
   "limit": number;
   "offset": number;
+};
+
+export type TransferReceipt = {
+  "mac": string;
+  "payload": ReceiptPayload;
 };
 
 export type TransferSummary = {

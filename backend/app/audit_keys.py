@@ -3,6 +3,7 @@ import argparse
 import base64
 import os
 from pathlib import Path
+import re
 import secrets
 from uuid import uuid4
 
@@ -14,10 +15,12 @@ from .private_files import private_directory, write_exclusive, sync_directory
 from .transparency import MAX_KEYS, SigningKeys
 
 
-def provision(path: Path, rotate=False):
+def provision(path: Path, rotate=False, *, key_prefix="k-"):
     private_directory(path.parent)
     old = KeyRing.load(path) if rotate else None
-    key_id = "k-" + uuid4().hex
+    if old and any((re.fullmatch(r"r-[0-9a-f]{32}", key_id) is not None) != (key_prefix == "r-") for key_id in old.keys):
+        raise ValueError("Keyring belongs to a different protocol")
+    key_id = key_prefix + uuid4().hex
     keys = dict(old.keys) if old else {}
     if len(keys) >= 32:
         raise ValueError("Key retention capacity reached; archive and plan a new stream")
@@ -67,7 +70,8 @@ def provision_signing(path: Path, rotate=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["init", "rotate", "init-transparency", "rotate-transparency", "public-transparency"])
+    parser.add_argument("action", choices=["init", "rotate", "init-transparency", "rotate-transparency", "public-transparency",
+                                          "init-receipts", "rotate-receipts"])
     parser.add_argument("path", type=Path)
     args = parser.parse_args(argv)
     if args.action == "public-transparency":
@@ -83,6 +87,10 @@ def main(argv=None):
         print("key_id:", identifier)
         print("file:  ", args.path)
         print("Restart the single API worker to load it.")
+        return
+    if args.action.endswith("-receipts"):
+        identifier = provision(args.path, rotate=args.action.startswith("rotate"), key_prefix="r-")
+        print("Receipt key configured:", identifier, "Restart the single API worker to load it.")
         return
     identifier = provision(args.path, rotate=args.action == "rotate")
     print("Audit key configured:", identifier, "Restart the single API worker to load it.")

@@ -1,21 +1,25 @@
 """Opaque sessions, Argon2id, and bounded single-worker login throttling."""
 from collections import OrderedDict
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import timedelta
 from hashlib import sha256
 from hmac import compare_digest
 import secrets
+import logging
 from threading import BoundedSemaphore, Lock
 import time
 
 from argon2 import PasswordHasher
-from argon2.exceptions import VerificationError, InvalidHashError
+from argon2.exceptions import VerifyMismatchError
 from sqlalchemy import select, update
 
 from .db import now
 from .errors import DomainError
 from .models import SessionRecord, User
 from .schemas import AuthView, UserView
+
+AUTH_LOG = logging.getLogger("rootsentinel.auth")
 
 HASHER = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
 
@@ -82,6 +86,8 @@ class AuthService:
         self.dummy_hash = HASHER.hash(secrets.token_urlsafe(32))
         # Set by create_app once the audit service exists. Visitor sessions are refused while it is None.
         self.visitors = None
+        # The live feed hub (app.feed), set by create_app: a session revoked here closes its feed connections.
+        self.feed = None
 
     def login(self, username: str, password: str, peer: str, previous: str | None):
         self.limiter.check(peer, username)
@@ -89,6 +95,12 @@ class AuthService:
             raise DomainError("LOGIN_CAPACITY", 503)
         try:
             result = self._login(username, password, previous)
+        except DomainError:
+            raise
+        except Exception as exc:
+            # Exception messages and tracebacks can contain credentials, SQL or private paths.
+            AUTH_LOG.error("Sign-in unavailable (%s)", type(exc).__name__)
+            raise DomainError("AUTHENTICATION_UNAVAILABLE", 503) from None
         finally:
             self.hash_slots.release()
         if self.visitors is not None:
@@ -96,18 +108,25 @@ class AuthService:
         return result
 
     def _login(self, username, password, previous):
-        with self.db.transaction() as s:
+        # The transaction exits first. A commit error reaches the revocation guard as a rollback.
+        with ExitStack() as revocation, self.db.transaction() as s:
             user = s.scalar(select(User).where(User.username == username))
             try:
-                valid = HASHER.verify(user.password_hash if user else self.dummy_hash, password)
-            except (VerificationError, InvalidHashError):
+                # Visitor hashes are intentional no-password markers; use the unknown-account verification work.
+                encoded = self.dummy_hash if user is None or user.role == "VISITOR" else user.password_hash
+                valid = HASHER.verify(encoded, password)
+            except VerifyMismatchError:
                 valid = False
             if not valid or user is None or not user.enabled or user.role == "VISITOR":
                 raise DomainError("INVALID_CREDENTIALS", 401)
             if HASHER.check_needs_rehash(user.password_hash):
                 user.password_hash = HASHER.hash(password)
             if previous:
-                s.execute(update(SessionRecord).where(SessionRecord.token_digest == digest(previous)).values(revoked_at=now()))
+                previous_digest = digest(previous)
+                replaced = s.scalar(update(SessionRecord).where(SessionRecord.token_digest == previous_digest)
+                                    .values(revoked_at=now()).returning(SessionRecord.id))
+                if replaced is not None and self.feed is not None:
+                    revocation.enter_context(self.feed.revoking(previous_digest, replaced))
             token = secrets.token_urlsafe(32)
             csrf = csrf_for(token)
             s.add(SessionRecord(user_id=user.id, token_digest=digest(token), csrf_digest=digest(csrf),
@@ -132,8 +151,29 @@ class AuthService:
                 raise DomainError("CSRF_REJECTED", 403)
             return Principal(user.id, user.username, user.role, session.id)
 
+    def authenticate_socket(self, token: str | None):
+        """The session check for a live feed connection: (principal, expires_at), with no side effect.
+
+        Unlike authenticate it records nothing for visitor sessions; the feed refuses visitors anyway."""
+        if not token or len(token) != 43:
+            raise DomainError("AUTHENTICATION_REQUIRED", 401)
+        with self.db.transaction() as s:
+            row = s.execute(select(SessionRecord, User).join(User).where(SessionRecord.token_digest == digest(token))).first()
+            if row is None:
+                raise DomainError("AUTHENTICATION_REQUIRED", 401)
+            session, user = row
+            if session.revoked_at or session.expires_at <= now() or not user.enabled:
+                raise DomainError("AUTHENTICATION_REQUIRED", 401)
+            return Principal(user.id, user.username, user.role, session.id), session.expires_at
+
     def logout(self, principal: Principal):
         if principal.role == "VISITOR" and self.visitors is not None:
             return self.visitors.end(principal)
-        with self.db.transaction() as s:
-            s.execute(update(SessionRecord).where(SessionRecord.id == principal.session_id).values(revoked_at=now()))
+        with ExitStack() as revocation, self.db.transaction() as s:
+            statement = update(SessionRecord).where(SessionRecord.id == principal.session_id).values(revoked_at=now())
+            if self.feed is None:
+                s.execute(statement)
+            else:
+                session_digest = s.scalar(statement.returning(SessionRecord.token_digest))
+                if session_digest is not None:
+                    revocation.enter_context(self.feed.revoking(session_digest, principal.session_id))

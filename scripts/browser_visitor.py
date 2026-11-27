@@ -1,7 +1,7 @@
 """Anonymous visitor journey in a real browser: no password, synthetic data only, real decisions.
 
 Run against tests.browser_server started with ROOTSENTINEL_BROWSER_VISITOR=1 (visitor mode on, the synthetic seed
-assets registered, rule set rs-policy-v2 active), in a NEW external state directory. Nothing here is mocked except
+assets and the synthetic canary registered, rule set rs-policy-v4 active), in a NEW external state directory. Nothing here is mocked except
 one clearly marked step that renders the cap page from a stubbed 429.
 """
 import json
@@ -73,7 +73,8 @@ def main():
         assert denied.status == 403 and denied.json()["error"]["code"] == "FORBIDDEN"
         passed("banner, hidden admin navigation and the server's 403 behind it")
 
-        # 3. The real flow: a shifted copy of the synthetic source is blocked by rs-policy-v2, a benign file is allowed.
+        # 3. The real flow: a shifted copy of the synthetic source is blocked by the content-defined profile (rs-policy-v4 keeps the
+        #    rs-policy-v2 rules), a benign file is allowed, and the synthetic canary, encoded in base64, is blocked. That is exactly the 3 submissions a session has.
         blocked = transfer("source_shifted", "BLOCKED")
         assert blocked["scan"]["decision"]["reason"] == "CDC_THRESHOLD_MET", blocked["scan"]["decision"]
         expect(page.get_by_role("button", name="Verified download", exact=True)).to_have_count(0)
@@ -91,6 +92,17 @@ def main():
                                      headers={"Origin": origin, "X-CSRF-Token": context.request.get(origin + "/api/v1/auth/me").json()["csrf_token"]})
         assert again.status in {409, 429} and BENIGN not in again.body()
         passed("benign file allowed, released once, never twice")
+        # The third and last submission of this session: the synthetic canary sample (a public test token, never a real one),
+        # encoded in base64. Rule set rs-policy-v4 decodes it and finds the token inside.
+        canary = transfer("canary_base64", "BLOCKED")
+        assert canary["scan"]["decision"]["reason"] == "CANARY_TOKEN_MATCHED", canary["scan"]["decision"]
+        expect(page.locator(".verdict-why")).to_contain_text("Canary token found")
+        expect(page.locator(".verdict-why")).to_contain_text("found inside base64")
+        encoded = [e for e in canary["scan"]["detection"]["profiles"] if e.get("encoding")]
+        assert encoded and encoded[0]["encoding"]["encoded_span"] and encoded[0]["profile_id"] == "rs-canary-v1", encoded
+        expect(page.get_by_role("button", name="Verified download", exact=True)).to_have_count(0)
+        assert "RSC1-" not in page.locator("body").inner_text(), "the interface must never show a token"
+        passed("base64 encoded synthetic canary is blocked with CANARY_TOKEN_MATCHED, the span is shown and the interface shows no token")
 
         # 4. The visitor's own audit trail and the signed head.
         page.goto(origin + "/sandbox-audit"); ready()

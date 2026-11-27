@@ -2,7 +2,7 @@
 import asyncio
 import json
 from collections import OrderedDict
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 import time
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -13,14 +13,16 @@ from starlette.responses import Response
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select
 
-from .audit import MAX_EVENTS
+from . import receipts
+from .audit import MAX_EVENTS, canonical
+from .audit_export import PAGE_MAX, export_page
 from .auth import Principal
 from .errors import DomainError
 from .gateway_models import AuditEvent, Incident, Transfer, TransparencyHead
 from .models import User
 from .visitors import visitor_user_ids
 from .gateway_schemas import (AuditPage, AuditVerification, ConsistencyProofView, IncidentPage, IncidentPatch, IncidentView, InclusionProofView,
-                              TransferPage, TransferView, TransferSummary, TransparencyKeyView, TreeHeadView)
+                              ReceiptVerification, TransferPage, TransferReceipt, TransferView, TransferSummary, TransparencyKeyView, TreeHeadView)
 from .db import now
 from .incidents import export_incident, incident_view, update_incident
 from .intake import FrozenInput
@@ -98,8 +100,12 @@ class VerifiedResponse(Response):
 
 
 def install_routes(app, principal, intake):
+    export_slot = BoundedSemaphore(1)
     gateway, db = app.state.gateway, app.state.db
     limiter = TransferLimiter(per_account=app.state.settings.transfer_rate_per_minute)
+    receipt_limiter = TransferLimiter(per_account=app.state.settings.transfer_rate_per_minute)
+    receipt_slot = anyio.CapacityLimiter(1)
+    receipt_keys = receipts.load_keys(app.state.settings, gateway.audit.keys)
     Actor = Annotated[Principal, Depends(principal)]
     Limit = Annotated[int, Query(ge=1, le=100)]
     Offset = Annotated[int, Query(ge=0, le=100000)]
@@ -144,6 +150,52 @@ def install_routes(app, principal, intake):
     def detail(identifier: UUID, actor: Actor):
         with db.transaction() as s:
             return gateway.view(s, actor, str(identifier))
+
+    def allow_receipt(actor, identifier):
+        with db.transaction() as s:
+            receipts.authorized_transfer(gateway, s, actor, identifier)
+        receipt_limiter.check(actor.id)
+        receipts.require_keys(receipt_keys)
+
+    async def receipt_work(function, *args):
+        try:
+            receipt_slot.acquire_nowait()
+        except anyio.WouldBlock:
+            raise DomainError("RECEIPT_CAPACITY", 503) from None
+        try:
+            return await run_in_threadpool(function, *args)
+        finally:
+            receipt_slot.release()
+
+    @app.get("/api/v1/transfers/{identifier}/receipt", response_model=TransferReceipt)
+    async def download_receipt(identifier: UUID, actor: Actor):
+        transfer_id = str(identifier)
+        await run_in_threadpool(allow_receipt, actor, transfer_id)
+        receipt = await receipt_work(receipts.issue, gateway, actor, transfer_id, receipt_keys)
+        return Response(canonical(receipt.model_dump()), media_type="application/json", headers={
+            "Content-Disposition": f'attachment; filename="rootsentinel-receipt-{transfer_id}.json"',
+            "Cache-Control": "no-store"})
+
+    @app.post("/api/v1/transfers/{identifier}/receipt/verify", response_model=ReceiptVerification,
+              openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
+                  "schema": {"$ref": "#/components/schemas/TransferReceipt"}}}}})
+    async def verify_receipt(identifier: UUID, actor: Actor, request: Request):
+        transfer_id = str(identifier)
+        await run_in_threadpool(allow_receipt, actor, transfer_id)
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            raise DomainError("INVALID_REQUEST", 422)
+        body = bytearray()
+        try:
+            with anyio.fail_after(10):
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > receipts.MAX_RECEIPT_BYTES:
+                        raise DomainError("RECEIPT_TOO_LARGE", 413)
+                    body.extend(chunk)
+        except TimeoutError:
+            raise DomainError("INVALID_REQUEST", 408) from None
+        receipt = receipts.parse_receipt(body)
+        valid = await receipt_work(receipts.verify, gateway, actor, transfer_id, receipt_keys, receipt)
+        return ReceiptVerification(valid=valid)
 
     @app.post("/api/v1/transfers/{identifier}/release", response_class=Response,
               responses={200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
@@ -208,6 +260,30 @@ def install_routes(app, principal, intake):
             visitors = set(s.scalars(select(User.id).where(User.id.in_(actors), User.role == "VISITOR"))) if actors else set()
             kind = lambda e: "SYSTEM" if not e["actor_id"] else "VISITOR" if e["actor_id"] in visitors else "ACCOUNT"
             return AuditPage(events=[{"event": e, "mac": row.mac, "actor_kind": kind(e)} for e, row in zip(events, rows)], after=after, limit=limit)
+
+    @app.post("/api/v1/audit/export", response_class=Response, responses={
+        200: {"description": "A bounded page of ECS audit records", "content": {
+            "application/x-ndjson": {"schema": {"type": "string"}},
+        }},
+    })
+    def export_audit(actor: Actor, after: Annotated[int, Query(ge=0, le=MAX_EVENTS)] = 0,
+                     through: Annotated[int | None, Query(ge=0, le=MAX_EVENTS)] = None,
+                     limit: Annotated[int, Query(ge=1, le=PAGE_MAX)] = PAGE_MAX):
+        actor.require("ADMIN")
+        if not export_slot.acquire(blocking=False):
+            raise DomainError("AUDIT_EXPORT_BUSY", 429)
+        try:
+            with db.transaction() as s:
+                lock_state(s)
+                body, watermark, next_after = export_page(s, gateway.audit, actor.id, after, through, limit)
+            headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                       "Content-Disposition": 'attachment; filename="rootsentinel-audit.ndjson"',
+                       "X-Audit-Through": str(watermark)}
+            if next_after is not None:
+                headers["X-Audit-Next-After"] = str(next_after)
+            return Response(body, media_type="application/x-ndjson", headers=headers)
+        finally:
+            export_slot.release()
 
     @app.post("/api/v1/audit/verify", response_model=AuditVerification)
     def verify(actor: Actor):

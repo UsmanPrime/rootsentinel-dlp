@@ -1,0 +1,3 @@
+# zizmor configuration for the CI gate. No rule is disabled or reconfigured here, and inline ignore comments
+# in the workflow are rejected by scan_gate.py check-registers.
+rules: {}

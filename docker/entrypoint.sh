@@ -23,6 +23,8 @@ KEY_SOURCE="${ROOTSENTINEL_AUDIT_KEY_SOURCE:-/etc/secrets/audit-keys.json}"
 SIGNING_SOURCE="${ROOTSENTINEL_TRANSPARENCY_KEY_SOURCE:-/etc/secrets/transparency-key.json}"
 ACCOUNTS_SOURCE="${ROOTSENTINEL_ACCOUNTS_SOURCE:-/etc/secrets/accounts.json}"
 ACCOUNTS_DEST="$BASE/secrets/accounts.json"
+RECEIPT_SOURCE=/etc/secrets/receipt-keys.json
+RECEIPT_DEST="$BASE/secrets/receipt-keys.json"
 # The unprivileged account's home, identical to the passwd entry created in the Dockerfile. It does not exist.
 # Everything that runs as uid 10001 gets it explicitly: the root phase leaves HOME=/root in the environment, and
 # libpq (psycopg) looks for an optional client certificate under $HOME/.postgresql/. EACCES on /root/.postgresql is
@@ -49,6 +51,15 @@ else
   run() { env HOME="$SERVER_HOME" "$@"; }
 fi
 
+if [ -z "${ROOTSENTINEL_RECEIPT_KEY_FILE:-}" ] && [ -f "$RECEIPT_SOURCE" ]; then
+  if [ "$(id -u)" = "0" ]; then
+    install -o 10001 -g 10001 -m 600 "$RECEIPT_SOURCE" "$RECEIPT_DEST"
+  else
+    install -m 600 "$RECEIPT_SOURCE" "$RECEIPT_DEST"
+  fi
+  export ROOTSENTINEL_RECEIPT_KEY_FILE="$RECEIPT_DEST"
+fi
+
 run python -m alembic -c alembic.ini upgrade head
 if [ -f "$ACCOUNTS_DEST" ]; then
   run python -m app.bootstrap --accounts "$ACCOUNTS_DEST"
@@ -59,8 +70,12 @@ fi
 # One worker: the rate limiters, processing slots and audit ordering assume a single process.
 # --no-proxy-headers: uvicorn never rewrites the client address; the app picks it (ROOTSENTINEL_CLIENT_IP_HEADER or
 # ROOTSENTINEL_TRUSTED_PROXY_HOPS, otherwise the socket peer).
+# The live feed's WebSocket options. They must equal app.feed.UVICORN_WS (tests/test_feed_config.py checks this line).
+WS_FLAGS="--ws wsproto --ws-max-size 1024 --ws-ping-interval 25 --ws-ping-timeout 20 --ws-per-message-deflate false"
 if [ "$(id -u)" = "0" ]; then
+  # shellcheck disable=SC2086 # WS_FLAGS is a fixed list of words
   exec setpriv --reuid=10001 --regid=10001 --clear-groups env HOME="$SERVER_HOME" python -m uvicorn app.api:create_app --factory \
-    --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --no-proxy-headers
+    --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --no-proxy-headers $WS_FLAGS
 fi
-exec env HOME="$SERVER_HOME" python -m uvicorn app.api:create_app --factory --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --no-proxy-headers
+# shellcheck disable=SC2086 # WS_FLAGS is a fixed list of words
+exec env HOME="$SERVER_HOME" python -m uvicorn app.api:create_app --factory --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --no-proxy-headers $WS_FLAGS

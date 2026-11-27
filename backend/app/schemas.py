@@ -37,7 +37,7 @@ class AuthView(Schema):
     visitor: VisitorInfo | None = None
 
 
-RuleSet = Literal["rs-policy-v1", "rs-policy-v2"]
+RuleSet = Literal["rs-policy-v1", "rs-policy-v2", "rs-policy-v3", "rs-policy-v4", "rs-policy-v5"]
 
 
 class PolicyInput(Schema):
@@ -46,8 +46,9 @@ class PolicyInput(Schema):
     expected_version: str
     # Omitted: the new version keeps the rule set of the policy it replaces.
     rule_set: RuleSet | None = None
-    # Only with rs-policy-v2. Omitted: the previous value, or the documented default.
+    # Only with rs-policy-v2, rs-policy-v3 and rs-policy-v4. Omitted: the previous value, or the documented default.
     cdc_threshold: int | None = Field(default=None, ge=1, le=10485760, strict=True)
+    winnowing_threshold: int | None = Field(default=None, ge=128, le=2097152, strict=True)
 
 
 class PolicyView(Schema):
@@ -59,6 +60,7 @@ class PolicyView(Schema):
     created_at: datetime
     rule_set: str = "rs-policy-v1"
     cdc_threshold: int | None = None
+    winnowing_threshold: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProfileView(Schema):
@@ -164,12 +166,35 @@ class ProfileMatch(Schema):
     matched_chunks: int
     coverage: Coverage
     intervals: list[tuple[int, int]]
+    distinct_fingerprints: int | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class EncodingInfo(Schema):
+    """Present on the evidence of content that was found inside base64 (rs-policy-v4), absent everywhere else.
+
+    A decoded entry reports what one profile found in decoded content: ``intervals`` of its matches are byte
+    ranges of the decoded content, and ``encoded_span`` is where the encoded text sits in the submitted file (for
+    depth 2, the span of the outermost encoded run). Identical decoded segments make one entry: the first span is
+    shown and ``occurrences`` counts them. An aggregate entry (``aggregate`` true) is the sum over all decoded
+    segments of one depth; it has no span and ``occurrences`` is the number of segments it combines. The last
+    decoded entry shown carries ``omitted_after``, the number of further decoded entries that are not shown."""
+    encoding: Literal["base64"] = "base64"
+    depth: int
+    variant: Literal["standard", "url-safe"] | None = None
+    shift: int | None = None
+    encoded_span: tuple[int, int] | None = None
+    decoded_length: int | None = None
+    occurrences: int = 1
+    aggregate: bool = False
+    omitted_after: int = 0
 
 
 class ProfileEvidence(Schema):
     profile_id: str
     chunk_count: int
     matches: list[ProfileMatch]
+    # Left out of the output when absent (this field only), so the evidence of rule sets v1 to v3 is unchanged.
+    encoding: EncodingInfo | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DetectionView(Schema):

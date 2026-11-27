@@ -3,6 +3,7 @@
     No producer-specified path, content execution, filename-based trust or release.
 """
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
 import tempfile
 from uuid import uuid4
@@ -17,12 +18,12 @@ class FrozenInput:
     data: bytes = field(repr=False)
 
 
-async def receive_snapshot(stream, directory: Path, limit=MAX_FILE_SIZE) -> FrozenInput:
+async def receive_snapshot(stream, directory: Path, limit=MAX_FILE_SIZE, *, memory_only=False) -> FrozenInput:
     if not 0 < limit <= MAX_FILE_SIZE:
         raise ValueError("Invalid intake limit")
     size = 0
     # Exclusive random temporary handle. Removed on all exits, including cancellation.
-    with tempfile.TemporaryFile(mode="w+b", dir=directory, prefix="rs-") as snapshot:
+    with (BytesIO() if memory_only else tempfile.TemporaryFile(mode="w+b", dir=directory, prefix="rs-")) as snapshot:
         async for part in stream:
             if type(part) is not bytes:
                 raise DomainError("INVALID_STREAM", 400)

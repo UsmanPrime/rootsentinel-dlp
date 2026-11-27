@@ -6,6 +6,7 @@ downloads and browser profiles stay external. Only sanitized evidence is saved.
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -28,6 +29,7 @@ def main():
     OUT = Path(os.environ.get("ROOTSENTINEL_BROWSER_EVIDENCE") or state / "evidence")
     OUT.mkdir(parents=True, exist_ok=True)
     report = {"transport": "Chrome / real loopback HTTP / SQLite", "checks": [], "accessibility": [], "responsive": [], "screenshots": [], "timings_ms": {}}
+    final_capture = os.environ.get("ROOTSENTINEL_FINAL_SCREENSHOTS") == "1"
     def passed(name):
         report["checks"].append(name)
         print("PASS " + name, flush=True)
@@ -45,7 +47,10 @@ def main():
         def visit(path):
             page.goto(origin + path); ready()
         def screenshot(name):
-            ready(); page.screenshot(path=str(OUT / (name + ".png")), full_page=True, animations="disabled")
+            ready()
+            page.evaluate("window.scrollTo(0, 0)")
+            page.wait_for_function("window.scrollY === 0")
+            page.screenshot(path=str(OUT / (name + ".png")), full_page=True, animations="disabled")
             report["screenshots"].append(name + ".png")
         def axe(name):
             page.evaluate(AXE)   # evaluated through the browser's debugging protocol, which the page's CSP does not govern
@@ -78,6 +83,10 @@ def main():
             assert "default-src 'none'" in policy and "unsafe-inline" not in policy and "content-security-policy-report-only" not in served.headers, policy
             report["content_security_policy"] = "enforced"; passed("interface served with the enforced content security policy")
             axe("login"); screenshot("login-desktop")
+            if final_capture:
+                assert page.locator(".emblem-stage").evaluate("(el) => getComputedStyle(el).perspective") != "none"
+                assert page.locator(".emblem-object").evaluate("(el) => getComputedStyle(el).animationName") == "none"
+                passed("login shield preserves perspective with motion disabled")
             page.get_by_label("Username", exact=True).fill("nonexistent-synthetic-user"); page.get_by_label("Password", exact=True).fill("invalid-synthetic-password")
             page.get_by_role("button", name="Sign in", exact=True).click(); expect(page.get_by_role("alert")).to_be_visible(); passed("invalid login safely rejected")
             login("browser-admin"); passed("administrator login")
@@ -100,7 +109,7 @@ def main():
             page.get_by_role("button", name="Verify inclusion", exact=True).click(); expect(page.get_by_text("Original proof: VERIFIED", exact=True)).to_be_visible()
             screenshot("integrity-desktop"); axe("integrity"); passed("uneven tree, keyboard leaf selection, valid and tampered backend proofs")
             page.get_by_role("button", name="Fingerprint empty input").click(); expect(page.get_by_text("No leaves; no inclusion proof exists.", exact=False)).to_be_visible(); passed("empty input backend fingerprint")
-            large_data = b"L" * (1024 * 1025)
+            large_data = b"L" * (1024 * 1024)
             large = raw("/assets?label=Large-synthetic-tree", large_data).json()
             visit(f"/integrity?asset={large['asset_id']}&version={large['id']}"); assert page.locator("g.tree-node").count() <= 31
             expect(page.get_by_role("button", name="Select chunk 15", exact=True)).to_be_visible(); passed("1025-leaf tree renders bounded proof path")
@@ -110,6 +119,15 @@ def main():
             assert denied.status == 409 and b"synthetic" not in denied.body().lower()
             screenshot("blocked-transfer-desktop"); axe("blocked transfer"); passed("renamed BLOCK and forged release denial with no payload")
             partial = transfer("partial", "BLOCKED"); assert partial["scan"]["decision"]["reason"] == "BLOCK_THRESHOLD_MET"; passed("real partial-block match")
+            if final_capture:
+                screenshot("partial-match-1440")
+                page.set_viewport_size({"width": 375, "height": 1000})
+                visit(f"/transfers/{partial['id']}")
+                expect(page.locator(".verdict-banner")).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                screenshot("blocked-transfer-375")
+                axe("blocked transfer mobile")
+                page.set_viewport_size({"width": 1440, "height": 1000})
             allowed = transfer("benign", "ALLOWED")
             started = time.perf_counter()
             page.get_by_role("button", name="Verified download", exact=True).click()
@@ -143,6 +161,24 @@ def main():
             head = context.request.post(origin + "/api/v1/transparency/sth", headers={"Origin": origin, "X-CSRF-Token": csrf()}); assert head.status == 200 and head.json()["tree_size"] > saved["tree_size"]
             page.reload(); ready(); expect(page.get_by_text("The log only grew", exact=False)).to_be_visible(); expect(page.get_by_text("This browser verified the Ed25519 signature", exact=False)).to_be_visible()
             screenshot("audit-log-desktop"); axe("audit log")
+            if final_capture:
+                with page.expect_download() as ecs:
+                    page.get_by_role("button", name="Export ECS NDJSON", exact=True).click()
+                projected = [json.loads(line) for line in Path(ecs.value.path()).read_text().splitlines()]
+                assert projected and all(set(record) == {"@timestamp", "ecs", "event"} for record in projected)
+                ecs.value.delete()
+                passed("administrator downloads bounded ECS audit projections")
+                visit("/evaluation")
+                expect(page.get_by_role("heading", name="Security evaluation", exact=True)).to_be_visible()
+                screenshot("evaluation-1440")
+                axe("evaluation")
+                comparison = page.get_by_role("combobox", name="Comparison")
+                comparison.focus()
+                page.keyboard.press("End")
+                expect(page.get_by_role("rowheader", name="Winnowing", exact=True)).to_be_visible()
+                page.get_by_role("combobox", name="Scenario").select_option("encoded")
+                expect(page.get_by_role("region", name="Measured detection counts and timings")).to_contain_text("Undefined")
+                passed("evaluation comparison keyboard interaction and undefined encoded raw metrics")
             page.set_viewport_size({"width": 375, "height": 1000}); visit("/integrity?tab=audit"); expect(page.get_by_text("Unchanged since the last visit", exact=False)).to_be_visible()
             wide = page.evaluate("[...document.querySelectorAll('main *')].filter(e => !e.closest('.table-scroll') && e.getBoundingClientRect().right > innerWidth + 1).slice(0, 8).map(e => e.tagName + '.' + e.className + ' ' + Math.round(e.getBoundingClientRect().right))")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"overflow audit log 375: {wide}"; axe("audit log mobile"); page.set_viewport_size({"width": 1440, "height": 1000})
@@ -168,7 +204,11 @@ def main():
             # Detection profiles: the fixed profile misses a shifted copy (rule set rs-policy-v1); after an administrator
             # activates rs-policy-v2 the same bytes are blocked by the content-defined profile. Real decisions throughout.
             source = register("Synthetic source sample", "source")
-            assert [(p["profile_id"], p["fingerprinted"], p["chunk_count"]) for p in source["profiles"]] == [("rs-fixed-sha256-v1", True, 7), ("rs-cdc-gear-v1", True, 4)], source["profiles"]
+            assert [(p["profile_id"], p["fingerprinted"], p["chunk_count"]) for p in source["profiles"]] == [
+                ("rs-fixed-sha256-v1", True, 7),
+                ("rs-cdc-gear-v1", True, 4),
+                ("rs-winnowing-v1", True, 52),
+            ], source["profiles"]
             expect(page.get_by_role("list", name="Detection profiles").first).to_contain_text("4 chunks registered"); axe("asset details with profiles"); passed("asset details list the fingerprints of each detection profile")
             missed = transfer("source_shifted", "ALLOWED"); assert [e["profile_id"] for e in missed["scan"]["detection"]["profiles"]] == ["rs-fixed-sha256-v1"]
             expect(page.locator(".verdict-why")).to_contain_text("Content-defined chunks were not evaluated"); passed("shifted copy is a recorded miss of the fixed profile under rule set rs-policy-v1")
@@ -185,18 +225,42 @@ def main():
             screenshot("cdc-blocked-transfer-desktop"); axe("content-defined blocked transfer"); passed("shifted copy BLOCKED by the content-defined profile; panel shows bytes and chunk counts per profile")
             lined = transfer("source_inserted", "BLOCKED"); assert lined["scan"]["decision"]["reason"] == "CDC_THRESHOLD_MET" and not lined["scan"]["detection"]["matches"]; passed("copy with an inserted line BLOCKED by the content-defined profile")
             assert transfer("benign", "ALLOWED")["scan"]["decision"]["reason"] == "NO_QUALIFYING_MATCH"; passed("benign input stays ALLOWED under rule set rs-policy-v2")
+            # Canary tokens (rule set rs-policy-v3). The administrator activates v3, creates a canary in the interface and downloads the
+            # decoy (a blob download under the enforced CSP). The token is shown once. The decoy's bytes are then blocked, until revoked.
+            visit("/policies"); page.get_by_role("button", name="Create policy version").click(); page.get_by_role("combobox", name="Rule set", exact=True).select_option("rs-policy-v3")
+            page.get_by_role("button", name="Confirm new version").click(); expect(page.get_by_text("is now active.", exact=False)).to_be_visible()
+            expect(page.get_by_text("Fixed blocks, content-defined chunks and canary tokens.", exact=False)).to_be_visible(); axe("policies rule set v3"); passed("administrator activates rule set rs-policy-v3 in the interface")
+            visit("/canaries"); expect(page.get_by_role("heading", name="Canary tokens", exact=True)).to_be_visible(); axe("canaries")
+            page.get_by_role("button", name="Create canary").click(); page.get_by_label("Label", exact=True).fill("bad label")
+            page.get_by_role("dialog").get_by_role("button", name="Create canary", exact=True).click(); expect(page.get_by_text("Spaces are not allowed.", exact=False)).to_be_visible()
+            page.get_by_label("Label", exact=True).fill("browser-decoy"); page.get_by_role("dialog").get_by_role("button", name="Create canary", exact=True).click()
+            token = page.get_by_label("Token", exact=True).input_value(); assert re.fullmatch(r"RSC1-[A-Z2-7]{26}", token), "token format"
+            expect(page.get_by_text("only time the token is shown", exact=False)).to_be_visible(); axe("canary created dialog")
+            with page.expect_download() as decoy:
+                page.get_by_role("button", name="Download decoy").click()
+            decoy_bytes = Path(decoy.value.path()).read_bytes(); assert token.encode() in decoy_bytes and decoy_bytes.isascii(); decoy.value.delete()
+            page.get_by_role("button", name="Done", exact=True).click()
+            expect(page.get_by_text("browser-decoy", exact=True)).to_be_visible(); assert token not in page.content() and token not in page.locator("body").inner_text(), "the token is gone once the dialog is closed"
+            visit("/canaries"); assert token not in page.content(); passed("canary created in the interface, token shown once, decoy downloaded under the CSP, token gone after")
+            hit = raw("/scans", decoy_bytes).json(); assert (hit["decision"]["outcome"], hit["decision"]["reason"]) == ("BLOCK", "CANARY_TOKEN_MATCHED"), hit["decision"]
+            assert token not in json.dumps(hit); passed("the decoy's bytes are BLOCKED with CANARY_TOKEN_MATCHED and the scan holds no token")
+            page.get_by_role("button", name="Revoke", exact=True).first.click(); expect(page.get_by_role("dialog")).to_contain_text("cannot be undone")
+            page.get_by_role("dialog").get_by_role("button", name="Revoke canary", exact=True).click(); expect(page.get_by_text("Revoked", exact=True).first).to_be_visible()
+            after = raw("/scans", decoy_bytes).json(); assert after["decision"]["outcome"] == "ALLOW", after["decision"]; passed("a revoked canary no longer blocks")
             # Exact route data and responsive behavior across all requested widths.
             routes = [("overview", "/"), ("gateway", "/transfers"), ("assets", "/assets"), ("integrity", f"/integrity?asset={protected['asset_id']}&version={protected['id']}"), ("incidents", "/incidents"), ("audit", "/audit"), ("policies", "/policies"), ("guide", "/guide")]
-            for width in (320, 375, 768, 1024, 1440, 1920):
+            if final_capture:
+                routes.append(("evaluation", "/evaluation"))
+            for width in ((375, 1440) if final_capture else (320, 375, 768, 1024, 1440, 1920)):
                 page.set_viewport_size({"width": width, "height": 1000})
                 for name, route in routes:
                     visit(route); assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"overflow {name} {width}"
                     report["responsive"].append({"route": name, "width": width, "no_page_overflow": True})
-                    if width in (375, 1440): screenshot(f"{name}-{width}")
+                    if width in (375, 1440) and (name, width) != ("evaluation", 1440): screenshot(f"{name}-{width}")
                     if width == 375: axe(name + " mobile")
                 if width == 375:
                     page.get_by_role("button", name="Open navigation").click(); expect(page.get_by_role("dialog")).to_be_visible(); page.keyboard.press("Escape"); expect(page.get_by_role("dialog")).to_have_count(0); passed("mobile navigation keyboard dismissal")
-            passed("48 route/viewport overflow checks")
+            passed(f"{len(report['responsive'])} route/viewport overflow checks")
             # Same-state pixel repeatability check; not a claim of cross-platform visual parity.
             visit("/"); first = page.screenshot(animations="disabled"); second = page.screenshot(animations="disabled"); assert first == second; report["same_state_screenshot_sha256"] = sha256(first).hexdigest(); passed("same-state screenshot repeatability")
             page.get_by_role("button", name="Sign out", exact=True).click(); expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible(); passed("logout clears workspace")

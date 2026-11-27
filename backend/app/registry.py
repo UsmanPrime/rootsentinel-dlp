@@ -1,11 +1,34 @@
 """Registry units of work. Immutable versions, explicit concurrency preconditions."""
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import OperationalError
 
-from . import profiles
+from . import profiles, winnowing_match
 from .crypto import Chunk, Fingerprint, Manifest, fingerprint_bytes
 from .errors import DomainError, Indeterminate
 from .models import Asset, AssetChunk, AssetVersion, RegistryRevision, RegistryState
 from .schemas import AssetView, VersionView
+
+
+# How long a scan or transfer waits for the registry lock before it is refused (SCAN_CAPACITY, 503, Retry-After). SQLite
+# waits this long through its busy timeout (db.py); PostgreSQL has no wait limit unless one is set, so bound_lock_wait sets it.
+LOCK_WAIT_MS = 15000
+LOCK_NOT_AVAILABLE = "55P03"
+
+
+def bound_lock_wait(s) -> None:
+    """Limit the lock wait of this transaction (SET LOCAL lock_timeout). Call it before the first statement that can
+    wait for a lock. A no-op on SQLite, whose connections carry the same limit as busy_timeout."""
+    if s.get_bind().dialect.name == "postgresql" and not s.info.get("lock_wait_bound"):
+        s.info["lock_wait_bound"] = True
+        s.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {"wait": f"{LOCK_WAIT_MS}ms"})
+
+
+def is_lock_timeout(error: BaseException) -> bool:
+    """The database gave up waiting for a lock: PostgreSQL lock_not_available, or SQLite's busy timeout."""
+    if not isinstance(error, OperationalError):
+        return False
+    original = error.orig
+    return getattr(original, "sqlstate", None) == LOCK_NOT_AVAILABLE or "database is locked" in str(original).lower()
 
 
 def lock_state(s) -> RegistryState:
@@ -49,6 +72,8 @@ def register(s, principal, label: str, data: bytes, asset_id=None, expected_vers
     fp = fingerprint_bytes(data)
     if fp.manifest.file_size == 0:
         raise DomainError("EMPTY_PROTECTED_ASSET", 422)
+    prepared = winnowing_match.for_registry(data)
+    bound_lock_wait(s)
     state = lock_state(s)
     if asset_id:
         asset = s.get(Asset, asset_id)
@@ -56,6 +81,8 @@ def register(s, principal, label: str, data: bytes, asset_id=None, expected_vers
             raise DomainError("NOT_FOUND", 404)
         if asset.retired or asset.current_version != expected_version:
             raise DomainError("ASSET_VERSION_CONFLICT", 409)
+        if asset.synthetic:
+            raise DomainError("SYNTHETIC_ASSET_IMMUTABLE", 409)
         if s.scalar(select(AssetVersion.id).where(AssetVersion.asset_id == asset_id,
                     AssetVersion.file_size == fp.manifest.file_size, AssetVersion.file_sha256 == fp.manifest.file_sha256)):
             raise DomainError("DUPLICATE_ASSET_VERSION", 409)
@@ -78,12 +105,12 @@ def register(s, principal, label: str, data: bytes, asset_id=None, expected_vers
     s.flush()
     s.add_all([AssetChunk(version_id=version.id, index=c.index, length=c.length, sha256=c.sha256) for c in fp.chunks])
     # Every other registered profile fingerprints the same bytes now: they are not kept after registration.
-    profiles.store_additional(s, version.id, data)
+    profiles.store_additional(s, version.id, data, prepared)
     s.flush()
     return version_view(s, asset.id, version.id)
 
 
-def add_missing_profiles(s, principal, asset_id, data: bytes):
+def add_missing_profiles(s, principal, asset_id, data: bytes, expected_version=None):
     """Fingerprint the CURRENT version of an asset with the profiles it lacks, from bytes the caller still holds.
 
     The bytes must be the registered ones (size and SHA-256 are compared with the stored manifest). Only rows of
@@ -92,16 +119,21 @@ def add_missing_profiles(s, principal, asset_id, data: bytes):
     revision, or None when nothing was missing."""
     principal.require("ADMIN")
     fp = fingerprint_bytes(data)
+    prepared = winnowing_match.for_registry(data)
+    bound_lock_wait(s)
     state = lock_state(s)
     asset = s.get(Asset, asset_id)
     if asset is None:
         raise DomainError("NOT_FOUND", 404)
+    if expected_version is not None and (asset.retired or asset.current_version != expected_version):
+        raise DomainError("ASSET_VERSION_CONFLICT", 409)
     version = s.scalar(select(AssetVersion).where(AssetVersion.asset_id == asset_id, AssetVersion.number == asset.current_version))
     if version is None or (version.file_size, version.file_sha256) != (fp.manifest.file_size, fp.manifest.file_sha256):
         raise DomainError("ASSET_CONTENT_MISMATCH", 409)
-    if asset.retired or all(p.fingerprinted for p in profiles.version_profiles(s, [version])[version.id]):
+    missing = {p.profile_id for p in profiles.version_profiles(s, [version])[version.id] if not p.fingerprinted}
+    if asset.retired or not missing:
         return None
-    profiles.store_additional(s, version.id, data)
+    profiles.store_additional(s, version.id, data, prepared, missing=missing)
     state.revision += 1
     s.add(RegistryRevision(number=state.revision, actor_id=principal.id, asset_id=asset.id, action="PROFILE_ADDED"))
     s.flush()

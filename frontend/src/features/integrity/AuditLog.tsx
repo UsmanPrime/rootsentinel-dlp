@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { api, ApiError } from "../../api";
+import { api, ApiError, request } from "../../api";
 import {
   Empty,
   Failure,
@@ -13,6 +13,8 @@ import {
 } from "../../components/ui";
 import { useGet, useTitle } from "../../lib/hooks";
 import { date } from "../../lib/errors";
+import { saveBlob } from "../../lib/files";
+import { useSession } from "../../lib/session";
 import type {
   AuditPage,
   ConsistencyProofView,
@@ -82,6 +84,13 @@ async function compare(head: TreeHeadView): Promise<Consistency> {
 
 export default function AuditLog({ tabs }: { tabs: ReactNode }) {
   useTitle("Integrity explorer");
+  const { auth } = useSession();
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<unknown>(null);
+  const [exportPage, setExportPage] = useState<{
+    through: number;
+    next: string | null;
+  }>();
   const head = useGet<TreeHeadView>("/transparency/sth");
   const keys = useGet<TransparencyKeyView>("/transparency/key");
   const [after, setAfter] = useState(0);
@@ -95,6 +104,40 @@ export default function AuditLog({ tabs }: { tabs: ReactNode }) {
   const [checking, setChecking] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
   const noHead = head.error instanceof ApiError && head.error.status === 404;
+
+  async function downloadExport(continueExport = false) {
+    if (auth?.user.role !== "ADMIN" || exporting) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      const query =
+        continueExport && exportPage?.next
+          ? "?" +
+            new URLSearchParams({
+              after: exportPage.next,
+              through: String(exportPage.through),
+            })
+          : "";
+      const response = await request(
+        "/audit/export" + query,
+        { method: "POST" },
+        auth.csrf_token,
+      );
+      const through = Number(response.headers.get("x-audit-through"));
+      const next = response.headers.get("x-audit-next-after");
+      const blob = await response.blob();
+      if (blob.size)
+        saveBlob(
+          blob,
+          "rootsentinel-audit-" + through + "-" + (next ?? "last") + ".ndjson",
+        );
+      setExportPage({ through, next });
+    } catch (error) {
+      setExportError(error);
+    } finally {
+      setExporting(false);
+    }
+  }
 
   useEffect(() => {
     let live = true;
@@ -170,6 +213,42 @@ export default function AuditLog({ tabs }: { tabs: ReactNode }) {
         description="The audit events form a Merkle tree. The gateway signs its root; this page checks the signature and the proofs in your browser."
       />
       {tabs}
+      {auth?.user.role === "ADMIN" && (
+        <Panel
+          title="Export audit events"
+          subtitle="Download up to 100 ECS records per page. The gateway verifies the chain before exporting. The downloaded records omit cryptographic proof material and visitor events."
+          actions={
+            <div className="button-row">
+              <button
+                className="button secondary small"
+                disabled={exporting}
+                onClick={() => void downloadExport()}
+              >
+                {exporting ? "Preparing export…" : "Export ECS NDJSON"}
+              </button>
+              {exportPage?.next && (
+                <button
+                  className="button secondary small"
+                  disabled={exporting}
+                  onClick={() => void downloadExport(true)}
+                >
+                  Download next page
+                </button>
+              )}
+            </div>
+          }
+        >
+          <Failure error={exportError} />
+          {exportPage && (
+            <p role="status">
+              Export page prepared through audit sequence {exportPage.through}.{" "}
+              {exportPage.next
+                ? "Another page is available."
+                : "This is the last page in the range."}
+            </p>
+          )}
+        </Panel>
+      )}
       <Failure
         error={(noHead ? null : head.error) || keys.error || failure}
         retry={() => {

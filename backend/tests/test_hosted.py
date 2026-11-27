@@ -76,14 +76,14 @@ def sign_in(client, credentials, name="employee"):
 def test_new_settings_default_to_the_earlier_behavior(system):
     settings = system[0]
     assert (settings.extra_hosts, settings.trusted_proxy_hops, settings.frontend_dir) == ((), 0, None)
-    assert (settings.max_upload_bytes, settings.transfer_rate_per_minute, settings.session_seconds, settings.retention_seconds) == (10485760, 30, 3600, 900)
+    assert (settings.max_upload_bytes, settings.transfer_rate_per_minute, settings.session_seconds, settings.retention_seconds) == (1048576, 30, 3600, 900)
     assert settings.hosted is False and replace(settings, origin=ORIGIN, secure_cookies=True).hosted is True
 
 
 @pytest.mark.parametrize("override", [
     {"extra_hosts": ("*.example.com",)}, {"extra_hosts": ("https://example.com",)}, {"extra_hosts": ("Example.com",)},
     {"extra_hosts": ("a b",)}, {"trusted_proxy_hops": 6}, {"trusted_proxy_hops": -1}, {"max_upload_bytes": 1023},
-    {"max_upload_bytes": 10485761}, {"transfer_rate_per_minute": 0}, {"transfer_rate_per_minute": 121},
+    {"max_upload_bytes": 2097153}, {"max_upload_bytes": 10485760}, {"transfer_rate_per_minute": 0}, {"transfer_rate_per_minute": 121},
     {"session_seconds": 59}, {"retention_seconds": 901},
 ])
 def test_invalid_hosted_settings_are_rejected(system, override):
@@ -301,23 +301,27 @@ def test_bootstrap_is_idempotent_prints_no_secrets_and_seeds_through_the_audit_c
     assert bootstrap.main(args) == 0
     first = capsys.readouterr()
     assert "created=2 updated=0 unchanged=0" in first.out and "seeded=2 existing=0" in first.out
-    assert "rule set rs-policy-v2 activated" in first.out
+    assert "rule set rs-policy-v2 activated" in first.out and "rule set rs-policy-v3 activated" in first.out
+    assert "rule set rs-policy-v4 activated" in first.out
     assert bootstrap.main(args) == 0
     second = capsys.readouterr()
     assert "created=0 updated=0 unchanged=2" in second.out and "seeded=0 existing=2" in second.out
-    assert "missing fingerprints=0" in first.out + second.out and "rule set rs-policy-v2 not changed" in second.out
+    assert "missing fingerprints=0" in first.out + second.out and "rule set rs-policy-v2 not changed" in second.out and "rule set rs-policy-v3 not changed" in second.out
+    assert "rule set rs-policy-v4 not changed" in second.out
     for text_ in (first.out + first.err + second.out + second.err):
         assert password not in text_ and digest not in text_ and "presenter-admin" not in text_ and "class-user" not in text_
     db = system[1]
     with db.transaction() as s:
         assert set(s.scalars(select(Asset.label))) == {"synthetic-protected-sample", "synthetic-source-sample"}
         kinds = [json.loads(e.canonical)["kind"] for e in s.scalars(select(AuditEvent).order_by(AuditEvent.sequence))]
-        assert kinds == ["ASSET_REGISTERED", "ASSET_REGISTERED", "POLICY_CHANGED"]   # each exactly once across two runs
+        # each exactly once across two runs: two seeds, the synthetic canary, then policies 2, 3 and 4 (v2, v3, v4)
+        assert kinds == ["ASSET_REGISTERED", "ASSET_REGISTERED", "CANARY_CREATED", "POLICY_CHANGED", "POLICY_CHANGED", "POLICY_CHANGED"]
         system_user = s.scalar(select(User).where(User.username == bootstrap.SYSTEM_USERNAME))
         assert system_user.enabled is False and system_user.role == "ADMIN"
         ring = KeyRing.load(system[0].audit_key_file)
         assert hosted_audit(system, ring, s)["valid"] is True
-    assert (system[0].checkpoint_root / "checkpoint-0000000003.json").exists()
+    # The checkpoint is named by the head sequence: six events (two seeds, the synthetic canary, three policy changes).
+    assert (system[0].checkpoint_root / "checkpoint-0000000006.json").exists()
 
 
 def hosted_audit(system, ring, s):

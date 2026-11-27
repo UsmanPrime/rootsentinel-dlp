@@ -14,6 +14,38 @@ See [threat model](threat-model.md), [database](database.md), [detection](detect
 
 ## Architecture
 
+The policy engine evaluates immutable upload bytes against the current registry.
+Policy v1 uses fixed SHA-256 chunks. Version 2 adds FastCDC. Version 3 adds
+canaries, v4 adds bounded base64 rescanning, and v5 adds Winnowing for raw
+and eligible decoded layers. Decisions and actual release events are recorded
+separately.
+
+```mermaid
+flowchart LR
+  B["Browser or staging agent"] --> I["Session and bounded intake"]
+  I --> S["Frozen upload"]
+  R[("Protected fingerprints and policy versions")] --> P["Scan and policy evaluation"]
+  S --> P
+  P -->|"BLOCK"| Q["Incident"]
+  P -->|"ALLOW"| V["Owner checks and release preflight"]
+  S --> V
+  V --> D["Single-use verified download"]
+  P --> A[("Authenticated audit")]
+  Q --> A
+  V --> A
+  A --> H["Signed audit tree heads"]
+  A --> W["Committed WebSocket notifications"]
+  A --> X["Bounded ECS export"]
+  A --> T["Authorized transfer receipt"]
+```
+
+The export is a redacted projection, while signed tree heads support
+independent proof verification. Transfer receipts use a separate HMAC keyring.
+The offline evaluation uses a disposable fixture registry and ships measured
+data with the frontend. Further details are in the [audit protocol](audit-spec.md),
+[receipt specification](transfer-spec.md#transfer-receipts) and
+[security evaluation](security-evaluation.md).
+
 React/TypeScript/Vite frontend; FastAPI/Pydantic modular backend; SQLite locally,
 PostgreSQL for hosting. One origin, one application worker, bounded concurrency.
 No Redis, Celery, microservices, arbitrary forwarding URLs or kernel agents.
@@ -104,7 +136,7 @@ tamper tests assume the attacker does not also possess audit integrity keys.
 | Object-ID guessing | Server-side ownership/role checks | Authorized analysts can inspect evidence |
 | Malicious paths | Generated snapshot IDs; agent admission is no-follow (descriptor-relative on POSIX, `lstat` plus identity checks on Windows) | Host compromise excluded; Windows keeps a small check-to-use window |
 | Source mutation | Scan frozen snapshot; release same checked buffer | Original producer state may be unstable |
-| Resource exhaustion | Upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 10 MiB, 1 MiB on the hosted demo); two processing slots | Distributed DoS outside project guarantee |
+| Resource exhaustion | Upload cap `ROOTSENTINEL_MAX_UPLOAD_BYTES` (default 1 MiB, at most 2 MiB, a memory bound); two processing slots refused at once with 503 and `Retry-After`; a 15 second registry lock wait | Distributed DoS outside project guarantee |
 | Proof substitution | Independently trusted expected manifest | Registry authority compromise defeats trust |
 | Audit edits | HMAC-SHA-256 chain and external checkpoints | Key compromise; uncheckpointed tail truncation |
 | Logs expose source/secrets | Allowlisted metadata and redaction tests | Infrastructure logs need separate review |

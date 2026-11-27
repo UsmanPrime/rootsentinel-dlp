@@ -1,0 +1,2 @@
+# Reviewed npm audit suppressions. One entry per line: GHSA ID | review date (YYYY-MM-DD, at most 30 days ahead) | reason
+# Only high and critical advisories can block, so only those need an entry. There are no entries today.

@@ -22,6 +22,8 @@ import {
   Activity,
   ArrowRight,
   BookOpen,
+  Bird,
+  ChartNoAxesCombined,
   Boxes,
   ChevronRight,
   CircleHelp,
@@ -56,8 +58,10 @@ const Integrity = lazy(() => import("./features/integrity/Integrity"));
 const Incidents = lazy(() => import("./features/incidents/Incidents"));
 const Audit = lazy(() => import("./features/audit/Audit"));
 const Policies = lazy(() => import("./features/policies/Policies"));
+const Canaries = lazy(() => import("./features/canaries/Canaries"));
 const SandboxAudit = lazy(() => import("./features/sandbox/SandboxAudit"));
 const Guide = lazy(() => import("./features/guide/Guide"));
+const Evaluation = lazy(() => import("./features/evaluation/Evaluation"));
 
 const navigation: {
   path: string;
@@ -94,6 +98,12 @@ const navigation: {
     privileged: false,
   },
   {
+    path: "/canaries",
+    name: "Canary Tokens",
+    icon: Bird,
+    privileged: true,
+  },
+  {
     path: "/sandbox-audit",
     name: "My audit trail",
     icon: Activity,
@@ -101,6 +111,12 @@ const navigation: {
     visitorOnly: true,
   },
   { path: "/guide", name: "Guided Demo", icon: BookOpen, privileged: false },
+  {
+    path: "/evaluation",
+    name: "Evaluation",
+    icon: ChartNoAxesCombined,
+    privileged: false,
+  },
 ];
 
 function Brand() {
@@ -113,6 +129,67 @@ function Brand() {
         RootSentinel<small> Data loss prevention</small>
       </span>
     </Link>
+  );
+}
+
+function SecurityEmblem() {
+  const shield = "M120 15 214 45v62c0 61-38 100-94 127-56-27-94-66-94-127V45Z";
+  return (
+    <div className="emblem-stage" aria-hidden="true">
+      <div className="emblem-orbit" />
+      <div className="emblem-object">
+        <svg className="emblem-back" viewBox="0 0 240 248">
+          <path d={shield} />
+        </svg>
+        <svg className="emblem-face" viewBox="0 0 240 248">
+          <defs>
+            <linearGradient id="shield-metal" x2="100%" y2="100%">
+              <stop stopColor="#fff1c4" />
+              <stop offset=".24" stopColor="#b28a4c" />
+              <stop offset=".43" stopColor="#e4c78a" />
+              <stop offset=".57" stopColor="#664925" />
+              <stop offset=".76" stopColor="#c39a59" />
+              <stop offset="1" stopColor="#5d4326" />
+            </linearGradient>
+            <linearGradient id="shield-face" x2="100%" y2="100%">
+              <stop stopColor="#17465e" />
+              <stop offset=".55" stopColor="#0b2031" />
+              <stop offset="1" stopColor="#070c12" />
+            </linearGradient>
+          </defs>
+          <path d={shield} fill="url(#shield-metal)" stroke="#efd7a0" />
+          <path
+            d="M120 30 201 55v52c0 52-31 87-81 112-50-25-81-60-81-112V55Z"
+            fill="url(#shield-face)"
+            stroke="#5c462a"
+            strokeWidth="2"
+          />
+          <path
+            d="M120 34v180c-48-25-78-59-78-108V58Z"
+            fill="#f4f6f8"
+            opacity=".06"
+          />
+          <path
+            d="M56 76v31c0 37 24 68 64 93m64-124v31c0 37-24 68-64 93"
+            fill="none"
+            stroke="#c39a59"
+            strokeOpacity=".38"
+          />
+        </svg>
+        <svg className="emblem-detail" viewBox="0 0 240 248" fill="none">
+          <path
+            d="M120 91v25m0 0-38 26m38-26 38 26"
+            stroke="#c39a59"
+            strokeWidth="3"
+          />
+          <g fill="#0b2031" stroke="#f1d9a5" strokeWidth="3">
+            <rect x="109" y="72" width="22" height="20" rx="4" />
+            <rect x="70" y="142" width="24" height="18" rx="4" />
+            <rect x="146" y="142" width="24" height="18" rx="4" />
+          </g>
+        </svg>
+      </div>
+    </div>
   );
 }
 
@@ -171,35 +248,18 @@ function Login() {
     <main className="login-page">
       <section className="login-story">
         <Brand />
-        <div>
-          <p className="eyebrow">KNOW THE BYTES. CONTROL THE EXIT.</p>
-          <h1>
-            Evidence before
-            <br />
-            <span>every release.</span>
-          </h1>
-          <p>
-            Inspect protected content, understand the policy decision, and
-            verify exactly what leaves your gateway.
-          </p>
-          <div className="login-tree" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
+        <div className="login-intro">
+          <SecurityEmblem />
+          <div className="login-caption">
+            <h1>
+              Controlled file <span>transfers</span>
+            </h1>
+            <p>
+              Inspect protected content, review policy decisions, and verify
+              release evidence.
+            </p>
           </div>
-          <p className="boundary-note">
-            A controlled transfer boundary.
-            <br />
-            Transparent evidence. Explicit limitations.
-          </p>
         </div>
-        <span className="tiny muted">
-          SHA-256 / MERKLE INTEGRITY / AUTHENTICATED AUDIT
-        </span>
       </section>
       <section className="login-access" aria-labelledby="login-title">
         <div className="login-card">
@@ -605,6 +665,14 @@ export default function App() {
                 />
                 <Route path="policies" element={<Policies />} />
                 <Route
+                  path="canaries"
+                  element={
+                    <Protected privileged>
+                      <Canaries />
+                    </Protected>
+                  }
+                />
+                <Route
                   path="sandbox-audit"
                   element={
                     <Protected visitorOnly>
@@ -613,6 +681,7 @@ export default function App() {
                   }
                 />
                 <Route path="guide" element={<Guide />} />
+                <Route path="evaluation" element={<Evaluation />} />
                 <Route
                   path="*"
                   element={

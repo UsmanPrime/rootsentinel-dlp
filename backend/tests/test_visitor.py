@@ -310,6 +310,7 @@ def test_sign_out_revokes_the_session_and_is_audited(env):
 # ------------------------------------------------------------------------------------------------ allowlist
 PUBLIC_ROUTES = {("GET", "/health"), ("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/visitor")}
 DENIED_TO_VISITORS = {
+    ("POST", "/api/v1/assets/{asset_id}/profiles"),
     ("GET", "/api/v1/assets"), ("POST", "/api/v1/assets"), ("POST", "/api/v1/assets/{asset_id}/versions"),
     ("GET", "/api/v1/assets/{asset_id}"), ("GET", "/api/v1/assets/{asset_id}/versions"),
     ("GET", "/api/v1/assets/{asset_id}/versions/{version_id}"), ("POST", "/api/v1/assets/{asset_id}/retire"),
@@ -318,10 +319,13 @@ DENIED_TO_VISITORS = {
     ("GET", "/api/v1/policies/history"), ("POST", "/api/v1/policies"),
     ("GET", "/api/v1/incidents"), ("GET", "/api/v1/incidents/{identifier}"), ("PATCH", "/api/v1/incidents/{identifier}"),
     ("GET", "/api/v1/exports/incidents/{identifier}"), ("GET", "/api/v1/audit/events"), ("POST", "/api/v1/audit/verify"),
+    ("POST", "/api/v1/audit/export"),
+    ("GET", "/api/v1/transfers/{identifier}/receipt"), ("POST", "/api/v1/transfers/{identifier}/receipt/verify"),
     ("POST", "/api/v1/audit/checkpoint"), ("POST", "/api/v1/transfers-maintenance/expire"),
     ("GET", "/api/v1/transparency/key"), ("GET", "/api/v1/transparency/sth"), ("POST", "/api/v1/transparency/sth"),
     ("GET", "/api/v1/transparency/sth/{size}"), ("GET", "/api/v1/transparency/proof/inclusion"),
     ("GET", "/api/v1/transparency/proof/consistency"),
+    ("POST", "/api/v1/canaries"), ("GET", "/api/v1/canaries"), ("POST", "/api/v1/canaries/{canary_id}/revoke"),
 }
 
 
@@ -341,7 +345,7 @@ def test_every_registered_route_is_classified_for_visitors(env):
 def test_a_visitor_gets_403_on_every_route_outside_the_allowlist_and_nothing_is_audited(env):
     visitor = env.visitor()
     before = env.sequence()
-    ids = {"asset_id": str(uuid4()), "version_id": str(uuid4()), "index": 0, "size": 1, "identifier": str(uuid4())}
+    ids = {"asset_id": str(uuid4()), "version_id": str(uuid4()), "index": 0, "size": 1, "identifier": str(uuid4()), "canary_id": str(uuid4())}
     for method, path in sorted(DENIED_TO_VISITORS):
         response = visitor.request(method, path.format(**ids), content=b"x", headers=OCTET if method != "GET" else {})
         assert response.status_code == 403 and response.json()["error"]["code"] == "FORBIDDEN", (method, path, response.status_code)
@@ -599,7 +603,7 @@ def test_migration_0006_rebuilds_users_without_losing_keys_triggers_or_rows(syst
     with db.transaction() as s:
         users_before = s.execute(text("SELECT id, username, role, password_hash FROM users ORDER BY id")).all()
         sessions_before = s.scalar(text("SELECT COUNT(*) FROM sessions"))
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0006")   # this test is about 0006; later migrations add triggers of their own
     after = schema_facts(db)
     # every foreign key and every trigger (including the append-only UPDATE and DELETE triggers) survives
     new_tables = {"visitor_sessions"}
@@ -629,7 +633,8 @@ def test_migration_0006_rebuilds_users_without_losing_keys_triggers_or_rows(syst
     # the append-only triggers still bite, on the old table and on the table that gained a column
     with db.transaction() as s:      # row triggers fire on rows, so give the append-only tables one each
         stream = s.scalar(text("SELECT stream_id FROM audit_heads"))
-        s.execute(text("INSERT INTO audit_events (id, stream_id, sequence, canonical, mac) VALUES ('e1', :stream, 1, '{}', 'm')"), {"stream": stream})
+        s.execute(text("INSERT INTO audit_events (id, stream_id, sequence, canonical, mac) VALUES ('e1', :stream, 1, :payload, 'm')"),
+                  {"stream": stream, "payload": '{"actor_id":null}'})   # the payload names no actor, so the column stays NULL
         s.execute(text("INSERT INTO transparency_heads (tree_size, log_id, root_hash, timestamp, key_id, signature) VALUES (1, :stream, 'r', 't', 'k', 's')"), {"stream": stream})
     for sql in ("UPDATE audit_events SET mac = 'x'", "UPDATE audit_events SET actor_id = 'x'", "DELETE FROM audit_events",
                 "UPDATE transparency_heads SET root_hash = 'x'", "DELETE FROM transparency_heads",

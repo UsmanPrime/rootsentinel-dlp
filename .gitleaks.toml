@@ -1,0 +1,23 @@
+# Gitleaks configuration. The default rule set stays active; this file only adds reviewed allowlists.
+# Register format: every allowlist description carries 'Reason:' and 'Review: YYYY-MM-DD' (checked by
+# .github/scanners/scan_gate.py check-registers). The review date is at most 30 days away when it is set.
+title = "RootSentinel DLP gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Reason: the visitor-mode synthetic canary token and its stored hash are public test data (docs/canary-tokens.md). They confer no access and are allowed only in the five existing paths. Review: 2026-12-20"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = [
+  '''^backend/app/canaries\.py$''',
+  '''^fixtures/canary/manifest\.json$''',
+  '''^frontend/src/api\.ts$''',
+  '''^frontend/src/components/Decoded\.test\.tsx$''',
+  '''^frontend/src/features/canaries/Canaries\.test\.tsx$''',
+]
+regexes = [
+  '''^RSC1\-JI5F6XUJIFQDG4KSGQCXWEFMIY$''',
+  '''^fc7a494c6b93cc09e386ab4b27316e33b1075704826c8e9f6f9ceb5d744eb952$''',
+]

@@ -56,6 +56,7 @@ class PolicyVersion(Base):
     # of the content-defined profile. Both are validated by policy.active_policy, which fails closed.
     rule_set: Mapped[str] = mapped_column(String(16), default="rs-policy-v1", server_default="rs-policy-v1")
     cdc_threshold: Mapped[int | None] = mapped_column(Integer)
+    winnowing_threshold: Mapped[int | None] = mapped_column(Integer)
     __table_args__ = (CheckConstraint("threshold BETWEEN 1 AND 10485760", name="ck_policy_threshold"),)
 
 
@@ -138,6 +139,23 @@ class AssetCdcChunk(Base):
     )
 
 
+class AssetWinnowingProfile(Base):
+    __tablename__ = "asset_winnowing_profiles"
+    version_id: Mapped[str] = mapped_column(ForeignKey("asset_versions.id"), primary_key=True)
+    digest_count: Mapped[int] = mapped_column(Integer)
+    __table_args__ = (CheckConstraint("digest_count BETWEEN 0 AND 32768", name="ck_winnowing_count"),)
+
+
+class AssetWinnowingDigest(Base):
+    __tablename__ = "asset_winnowing_digests"
+    version_id: Mapped[str] = mapped_column(ForeignKey("asset_winnowing_profiles.version_id"), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    __table_args__ = (
+        Index("ix_winnowing_match", "digest", "version_id"),
+        CheckConstraint("length(digest) = 64", name="ck_winnowing_digest"),
+    )
+
+
 class ScanEvaluation(Base):
     __tablename__ = "scan_evaluations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
@@ -175,3 +193,17 @@ class PolicyDecision(Base):
     reason: Mapped[str] = mapped_column(String(40))
     qualifying_versions: Mapped[list] = mapped_column(JSON)
     __table_args__ = (CheckConstraint("outcome IN ('ALLOW','BLOCK','INDETERMINATE')", name="ck_outcome"),)
+
+
+class CanaryToken(Base):
+    """A registered honeytoken. Only SHA-256(domain || token) is stored; the token itself never is. A row is
+    append-only except that revoked_at may go from NULL to a time once (migration 0008 enforces it)."""
+    __tablename__ = "canary_tokens"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    label: Mapped[str] = mapped_column(String(64))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    synthetic: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    __table_args__ = (CheckConstraint("length(token_hash) = 64", name="ck_canary_hash_length"),)

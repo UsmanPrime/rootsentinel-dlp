@@ -16,6 +16,12 @@ const messages: Record<string, string> = {
   TRANSFER_EXPIRED: "The release window expired. Submit a new transfer.",
   TRANSFER_NOT_ALLOWED:
     "This transfer cannot be released. Its current state is enforced by the server.",
+  RECEIPT_UNAVAILABLE: "Transfer receipts are unavailable on this server.",
+  RECEIPT_NOT_RECORDED: "There is no recorded outcome available for download.",
+  RECEIPT_EVIDENCE_INVALID:
+    "The recorded transfer evidence could not be verified.",
+  RECEIPT_CAPACITY: "Another receipt is being checked. Try again shortly.",
+  RECEIPT_TOO_LARGE: "Choose a receipt up to 4 KiB.",
   IDEMPOTENCY_CONFLICT:
     "This retry key belongs to different bytes. Start a new submission.",
   DUPLICATE_ASSET_LABEL:
@@ -24,6 +30,16 @@ const messages: Record<string, string> = {
     "These exact bytes are already registered for this asset.",
   ASSET_VERSION_CONFLICT:
     "The asset changed or was retired. Refresh before adding a version.",
+  ASSET_CONTENT_MISMATCH:
+    "The supplied file differs from the registered version. Choose its original bytes.",
+  SYNTHETIC_ASSET_IMMUTABLE:
+    "The public demonstration seed has a fixed version.",
+  WINNOWING_REGISTRY_LIMIT:
+    "The asset or registry has reached its winnowing fingerprint quota.",
+  WINNOWING_BACKFILL_REQUIRED:
+    "Complete winnowing fingerprints for every active asset before selecting this policy.",
+  VISITOR_FIXTURES_UNAVAILABLE:
+    "The public demonstration fixtures are unavailable.",
   POLICY_VERSION_CONFLICT:
     "The policy changed while you were editing. Refresh and review the active version.",
   INCIDENT_VERSION_CONFLICT:
@@ -44,6 +60,8 @@ const messages: Record<string, string> = {
     "This visitor session has used all of its scans. Start a new session to continue.",
   VISITOR_RELEASE_CAP:
     "This visitor session has used all of its release attempts. Start a new session to continue.",
+  CANARY_LIMIT:
+    "The limit of registered canary tokens is reached. Revoked canaries count toward it.",
   RESOLUTION_REQUIRED:
     "Enter a resolution reason before closing this incident.",
 };
@@ -63,14 +81,24 @@ export function errorMessage(error: unknown): string {
 }
 
 export const reasonText: Record<string, string> = {
+  CANARY_TOKEN_MATCHED:
+    "The content contains a registered canary token, a confirmed leak signal. It is always blocked.",
   EXACT_PROTECTED_FILE:
     "The entire file matches registered protected bytes, regardless of its name.",
   BLOCK_THRESHOLD_MET:
     "Matching bytes for a protected asset meet the active policy threshold.",
   CDC_THRESHOLD_MET:
     "Content-defined chunks shared with a protected asset meet the active policy threshold.",
+  WINNOWING_THRESHOLD_MET:
+    "At least four distinct fingerprints for one protected version meet the covered-byte threshold.",
+  WINNOWING_LIMIT:
+    "The winnowing evaluation reached its work limit. Release is unavailable.",
+  WINNOWING_BACKFILL_REQUIRED:
+    "The active registry has incomplete winnowing fingerprints. Release is unavailable.",
+  RESCAN_LIMIT_EXCEEDED:
+    "The base64 content was larger than the decoder's bound, so the file could not be fully checked. It is blocked, never allowed.",
   NO_QUALIFYING_MATCH:
-    "No match met the blocking policy. Re-encoded or compressed content can evade raw-byte matching.",
+    "No match met the blocking policy. Content in other encodings, or compressed or encrypted, can evade matching.",
   RELEASE_WINDOW_EXPIRED: "The snapshot retention window has expired.",
   REVISIONS_CHANGED: "The policy or registry changed after this evaluation.",
   SERVER_SEND_COMPLETED:
