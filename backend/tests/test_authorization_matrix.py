@@ -62,6 +62,7 @@ ACCESS = {
     ("get", "/api/v1/exports/incidents/{identifier}"): PRIVILEGED,
     ("get", "/api/v1/audit/events"): PRIVILEGED,
     ("post", "/api/v1/audit/verify"): PRIVILEGED,
+    ("post", "/api/v1/audit/export"): ADMIN_ONLY,
     ("post", "/api/v1/audit/checkpoint"): ADMIN_ONLY,
     ("post", "/api/v1/transfers-maintenance/expire"): ADMIN_ONLY,
     ("get", "/api/v1/transparency/key"): PRIVILEGED,

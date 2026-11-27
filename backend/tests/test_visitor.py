@@ -319,6 +319,7 @@ DENIED_TO_VISITORS = {
     ("GET", "/api/v1/policies/history"), ("POST", "/api/v1/policies"),
     ("GET", "/api/v1/incidents"), ("GET", "/api/v1/incidents/{identifier}"), ("PATCH", "/api/v1/incidents/{identifier}"),
     ("GET", "/api/v1/exports/incidents/{identifier}"), ("GET", "/api/v1/audit/events"), ("POST", "/api/v1/audit/verify"),
+    ("POST", "/api/v1/audit/export"),
     ("GET", "/api/v1/transfers/{identifier}/receipt"), ("POST", "/api/v1/transfers/{identifier}/receipt/verify"),
     ("POST", "/api/v1/audit/checkpoint"), ("POST", "/api/v1/transfers-maintenance/expire"),
     ("GET", "/api/v1/transparency/key"), ("GET", "/api/v1/transparency/sth"), ("POST", "/api/v1/transparency/sth"),

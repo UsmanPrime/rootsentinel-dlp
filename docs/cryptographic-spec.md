@@ -1,5 +1,19 @@
 # Cryptographic specification, version 1
 
+## Algorithm and key summary
+
+| Mechanism | Algorithm and purpose | Lifecycle |
+|---|---|---|
+| Fixed profile | SHA-256 over the entire file and aligned 1 KiB blocks. Domain-separated Merkle tree over ordered block descriptors | Unkeyed. Asset version and profile identify the evidence |
+| Content-defined profile | FastCDC with a public gear table and SHA-256 chunk digests | Unkeyed. Parameters are pinned by profile version |
+| Winnowing profile | Fixed byte k-grams ranked by a rolling hash. Rightmost minimum per window. SHA-256 for selected lookup keys | Unkeyed. Original bytes are required to backfill a legacy version |
+| Audit chain | HMAC-SHA-256 over canonical event records with prior MAC binding | Rotate the audit keyring and retain keys required by historical records and checkpoints |
+| Signed tree heads | RFC 9162 Merkle construction and Ed25519 signatures | Retain public verification keys and independent historical heads across signing-key rotation |
+| Transfer receipts | Versioned, domain-separated HMAC-SHA-256 over the recorded outcome | Provision and rotate an independent receipt keyring. Retain earlier keys for the verification period |
+
+See [policy v5](policy-spec.md#winnowing-policy-and-activation), [audit key lifecycle](audit-spec.md#key-lifecycle)
+and [receipt key operations](transfer-spec.md#receipt-key-operations).
+
 ## Public contract
 
 Profile `rs-fixed-sha256-v1`, specification version `1`, chunk size 1024 bytes,

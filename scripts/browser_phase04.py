@@ -29,6 +29,7 @@ def main():
     OUT = Path(os.environ.get("ROOTSENTINEL_BROWSER_EVIDENCE") or state / "evidence")
     OUT.mkdir(parents=True, exist_ok=True)
     report = {"transport": "Chrome / real loopback HTTP / SQLite", "checks": [], "accessibility": [], "responsive": [], "screenshots": [], "timings_ms": {}}
+    final_capture = os.environ.get("ROOTSENTINEL_FINAL_SCREENSHOTS") == "1"
     def passed(name):
         report["checks"].append(name)
         print("PASS " + name, flush=True)
@@ -46,7 +47,10 @@ def main():
         def visit(path):
             page.goto(origin + path); ready()
         def screenshot(name):
-            ready(); page.screenshot(path=str(OUT / (name + ".png")), full_page=True, animations="disabled")
+            ready()
+            page.evaluate("window.scrollTo(0, 0)")
+            page.wait_for_function("window.scrollY === 0")
+            page.screenshot(path=str(OUT / (name + ".png")), full_page=True, animations="disabled")
             report["screenshots"].append(name + ".png")
         def axe(name):
             page.evaluate(AXE)   # evaluated through the browser's debugging protocol, which the page's CSP does not govern
@@ -79,6 +83,10 @@ def main():
             assert "default-src 'none'" in policy and "unsafe-inline" not in policy and "content-security-policy-report-only" not in served.headers, policy
             report["content_security_policy"] = "enforced"; passed("interface served with the enforced content security policy")
             axe("login"); screenshot("login-desktop")
+            if final_capture:
+                assert page.locator(".emblem-stage").evaluate("(el) => getComputedStyle(el).perspective") != "none"
+                assert page.locator(".emblem-object").evaluate("(el) => getComputedStyle(el).animationName") == "none"
+                passed("login shield preserves perspective with motion disabled")
             page.get_by_label("Username", exact=True).fill("nonexistent-synthetic-user"); page.get_by_label("Password", exact=True).fill("invalid-synthetic-password")
             page.get_by_role("button", name="Sign in", exact=True).click(); expect(page.get_by_role("alert")).to_be_visible(); passed("invalid login safely rejected")
             login("browser-admin"); passed("administrator login")
@@ -111,6 +119,15 @@ def main():
             assert denied.status == 409 and b"synthetic" not in denied.body().lower()
             screenshot("blocked-transfer-desktop"); axe("blocked transfer"); passed("renamed BLOCK and forged release denial with no payload")
             partial = transfer("partial", "BLOCKED"); assert partial["scan"]["decision"]["reason"] == "BLOCK_THRESHOLD_MET"; passed("real partial-block match")
+            if final_capture:
+                screenshot("partial-match-1440")
+                page.set_viewport_size({"width": 375, "height": 1000})
+                visit(f"/transfers/{partial['id']}")
+                expect(page.locator(".verdict-banner")).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                screenshot("blocked-transfer-375")
+                axe("blocked transfer mobile")
+                page.set_viewport_size({"width": 1440, "height": 1000})
             allowed = transfer("benign", "ALLOWED")
             started = time.perf_counter()
             page.get_by_role("button", name="Verified download", exact=True).click()
@@ -144,6 +161,24 @@ def main():
             head = context.request.post(origin + "/api/v1/transparency/sth", headers={"Origin": origin, "X-CSRF-Token": csrf()}); assert head.status == 200 and head.json()["tree_size"] > saved["tree_size"]
             page.reload(); ready(); expect(page.get_by_text("The log only grew", exact=False)).to_be_visible(); expect(page.get_by_text("This browser verified the Ed25519 signature", exact=False)).to_be_visible()
             screenshot("audit-log-desktop"); axe("audit log")
+            if final_capture:
+                with page.expect_download() as ecs:
+                    page.get_by_role("button", name="Export ECS NDJSON", exact=True).click()
+                projected = [json.loads(line) for line in Path(ecs.value.path()).read_text().splitlines()]
+                assert projected and all(set(record) == {"@timestamp", "ecs", "event"} for record in projected)
+                ecs.value.delete()
+                passed("administrator downloads bounded ECS audit projections")
+                visit("/evaluation")
+                expect(page.get_by_role("heading", name="Security evaluation", exact=True)).to_be_visible()
+                screenshot("evaluation-1440")
+                axe("evaluation")
+                comparison = page.get_by_role("combobox", name="Comparison")
+                comparison.focus()
+                page.keyboard.press("End")
+                expect(page.get_by_role("rowheader", name="Winnowing", exact=True)).to_be_visible()
+                page.get_by_role("combobox", name="Scenario").select_option("encoded")
+                expect(page.get_by_role("region", name="Measured detection counts and timings")).to_contain_text("Undefined")
+                passed("evaluation comparison keyboard interaction and undefined encoded raw metrics")
             page.set_viewport_size({"width": 375, "height": 1000}); visit("/integrity?tab=audit"); expect(page.get_by_text("Unchanged since the last visit", exact=False)).to_be_visible()
             wide = page.evaluate("[...document.querySelectorAll('main *')].filter(e => !e.closest('.table-scroll') && e.getBoundingClientRect().right > innerWidth + 1).slice(0, 8).map(e => e.tagName + '.' + e.className + ' ' + Math.round(e.getBoundingClientRect().right))")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"overflow audit log 375: {wide}"; axe("audit log mobile"); page.set_viewport_size({"width": 1440, "height": 1000})
@@ -214,16 +249,18 @@ def main():
             after = raw("/scans", decoy_bytes).json(); assert after["decision"]["outcome"] == "ALLOW", after["decision"]; passed("a revoked canary no longer blocks")
             # Exact route data and responsive behavior across all requested widths.
             routes = [("overview", "/"), ("gateway", "/transfers"), ("assets", "/assets"), ("integrity", f"/integrity?asset={protected['asset_id']}&version={protected['id']}"), ("incidents", "/incidents"), ("audit", "/audit"), ("policies", "/policies"), ("guide", "/guide")]
-            for width in (320, 375, 768, 1024, 1440, 1920):
+            if final_capture:
+                routes.append(("evaluation", "/evaluation"))
+            for width in ((375, 1440) if final_capture else (320, 375, 768, 1024, 1440, 1920)):
                 page.set_viewport_size({"width": width, "height": 1000})
                 for name, route in routes:
                     visit(route); assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"overflow {name} {width}"
                     report["responsive"].append({"route": name, "width": width, "no_page_overflow": True})
-                    if width in (375, 1440): screenshot(f"{name}-{width}")
+                    if width in (375, 1440) and (name, width) != ("evaluation", 1440): screenshot(f"{name}-{width}")
                     if width == 375: axe(name + " mobile")
                 if width == 375:
                     page.get_by_role("button", name="Open navigation").click(); expect(page.get_by_role("dialog")).to_be_visible(); page.keyboard.press("Escape"); expect(page.get_by_role("dialog")).to_have_count(0); passed("mobile navigation keyboard dismissal")
-            passed("48 route/viewport overflow checks")
+            passed(f"{len(report['responsive'])} route/viewport overflow checks")
             # Same-state pixel repeatability check; not a claim of cross-platform visual parity.
             visit("/"); first = page.screenshot(animations="disabled"); second = page.screenshot(animations="disabled"); assert first == second; report["same_state_screenshot_sha256"] = sha256(first).hexdigest(); passed("same-state screenshot repeatability")
             page.get_by_role("button", name="Sign out", exact=True).click(); expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible(); passed("logout clears workspace")

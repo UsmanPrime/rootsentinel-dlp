@@ -259,8 +259,18 @@ function TransferList() {
           subtitle={`Authenticated workflow · ${bytes(cap)} limit`}
         >
           <div className="step-track" aria-label="Transfer workflow">
-            <span className="current">01 Select input</span>
-            <span>02 Evaluate</span>
+            <span
+              className={action.busy ? "" : "current"}
+              aria-current={action.busy ? undefined : "step"}
+            >
+              01 Select input
+            </span>
+            <span
+              className={action.busy ? "current scan-running" : ""}
+              aria-current={action.busy ? "step" : undefined}
+            >
+              02 Evaluate
+            </span>
             <span>03 Verify release</span>
           </div>
           <div className="form-stack">
