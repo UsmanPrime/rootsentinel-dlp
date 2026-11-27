@@ -69,8 +69,10 @@ def fixtures():
             cases.extend(Case(f"{name}.{variant}", variants[variant], True, payload)
                          for variant, payload in source_corpus.variants(data).items() if variant in variants)
             archive = BytesIO()
+            entry = ZipInfo("copy.py")
+            entry.create_system = 0  # Preserve the measured ZIP header across Windows and POSIX.
             with ZipFile(archive, "w") as bundle:
-                bundle.writestr(ZipInfo("copy.py"), data, compress_type=ZIP_DEFLATED)
+                bundle.writestr(entry, data, compress_type=ZIP_DEFLATED)
             cases.append(Case(f"{name}.zipped", "unsupported", True, archive.getvalue()))
     cases.append(Case("synthetic-canary-v1", "canary", True, SYNTHETIC_TOKEN.encode("ascii")))
     cases.append(Case("winnowing-regression.excerpts", "partial", True, EXCERPTS))
