@@ -18,10 +18,11 @@ administrator operation. Neither feature requires a scheduled task or an
 additional service. The owner publishes only after all nine checks pass.
 
 The gateway runs locally for development and the staging agent, and as a hosted presenter demo
-on Render with a Neon PostgreSQL database (see the hosted section below). The hosted demo is an
-authenticated-only configuration: there is no anonymous access. `public_demo` remains fail-closed
-for all `/api/v1` routes. The authenticated fixture-selection endpoint performs real processing;
-it is not anonymous demo isolation. No arbitrary forwarding URL exists. The local staging agent
+on Render with a Neon PostgreSQL database (see the hosted section below). The hosted demo
+requires a provisioned account for presenter workflows and supports passwordless entry
+to an isolated visitor session when [visitor mode](visitor-mode.md) is enabled.
+Both roles process fixtures through the gateway. The separate `public_demo` mode denies
+all `/api/v1` routes. The local staging agent
 is a separate client process documented in [staging-spec.md](staging-spec.md), including its
 provisioning commands; it does not change this service's configuration.
 
@@ -86,9 +87,9 @@ directories on the native Linux filesystem, not a OneDrive or `/mnt/c` mount.
 Phase 06A adds everything needed to run the gateway on a free host for a live, presenter-driven demonstration. It is deployed at
 https://rootsentinel-dlp.onrender.com; the measurements are in the [Phase 06A evidence](evidence/phase-06a.md). This section is the
 exact procedure, including the steps only you can do.
-It is a demonstration deployment: not production, not a durable evidence store, and **there is no anonymous or visitor access**
-(every `/api/v1` route except sign-in and the session check answers 401 without a session; the session check answers 204; the test
-suite iterates all routes to prove it).
+The deployment uses a temporary filesystem for local evidence files. Presenter routes require an authorized session.
+The hosted blueprint enables bounded visitor sessions for synthetic data. The session check returns 204
+when signed out, and the visitor entry route creates a restricted session when visitor mode is enabled.
 
 ### Why `ROOTSENTINEL_MODE=local` over an https origin
 

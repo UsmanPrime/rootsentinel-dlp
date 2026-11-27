@@ -51,6 +51,22 @@ def main():
         page.goto(origin + "/login"); ready()
         enter = page.get_by_role("button", name="Explore as visitor", exact=True)
         expect(enter).to_be_visible()
+        for width, height in ((1280, 720), (1366, 768)):
+            page.set_viewport_size({"width": width, "height": height})
+            # Wait for dynamic viewport units to update after resizing.
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+            geometry = page.locator(".login-card").evaluate("""card => ({
+                width: document.documentElement.scrollWidth,
+                height: document.documentElement.scrollHeight,
+                allControlsFit: Array.from(card.querySelectorAll("input, button, a")).every(control => {
+                    const bounds = control.getBoundingClientRect();
+                    return bounds.width > 0 && bounds.height > 0 && bounds.left >= 0 &&
+                        bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
+                }),
+            })""")
+            assert geometry == {"width": width, "height": height, "allControlsFit": True}, geometry
+            passed(f"complete visitor sign-in fits {width} × {height}")
+        page.set_viewport_size({"width": 1280, "height": 900})
         with page.expect_response(lambda r: r.url.endswith("/api/v1/auth/visitor") and r.request.method == "POST") as entry:
             enter.click()
         assert entry.value.status == 200 and entry.value.json()["user"]["role"] == "VISITOR"

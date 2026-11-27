@@ -1506,9 +1506,14 @@ dialog p {
   color: var(--muted);
 }
 .login-page {
+  --login-inset: clamp(1rem, 3dvh, 3rem);
+  --login-gap: clamp(0.625rem, 1.6dvh, 1rem);
   display: grid;
   grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr);
+  min-height: 100vh;
   min-height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: linear-gradient(
     140deg,
     var(--obsidian),
@@ -1518,7 +1523,7 @@ dialog p {
   );
 }
 .login-story {
-  padding: clamp(26px, 4vw, 60px);
+  padding: var(--login-inset) clamp(1rem, 4vw, 3.75rem);
   display: flex;
   flex-direction: column;
   background:
@@ -1531,15 +1536,15 @@ dialog p {
   display: grid;
   flex: 1;
   align-content: center;
-  gap: clamp(12px, 3vw, 40px);
-  padding: 20px 0 38px;
+  gap: clamp(0.75rem, 2.4dvh, 2.5rem);
+  padding-block: var(--login-gap);
 }
 .login-caption {
   justify-self: center;
   width: min(100%, 525px);
 }
 .login-story h1 {
-  font-size: clamp(36px, 4.7vw, 72px);
+  font-size: clamp(2rem, min(4.7vw, 7dvh), 4.5rem);
   letter-spacing: -0.055em;
   line-height: 1.02;
   margin: 0 0 18px;
@@ -1554,16 +1559,17 @@ dialog p {
   margin: 0;
 }
 .emblem-stage {
+  --emblem-size: clamp(8rem, min(27vw, 32dvh), 22.8125rem);
   position: relative;
   display: grid;
   place-items: center;
   isolation: isolate;
   perspective: 850px;
-  min-height: clamp(235px, 30vw, 430px);
+  min-height: clamp(10rem, min(30vw, 36dvh), 26.875rem);
 }
 .emblem-orbit {
   position: absolute;
-  width: min(100%, 450px);
+  width: min(100%, 28.125rem, calc(var(--emblem-size) * 1.35));
   aspect-ratio: 1;
   border-radius: 50%;
   transform: rotateX(56deg) translateZ(-48px);
@@ -1581,7 +1587,7 @@ dialog p {
 }
 .emblem-object {
   position: relative;
-  width: clamp(190px, 27vw, 365px);
+  width: min(100%, var(--emblem-size));
   aspect-ratio: 240 / 248;
   transform-style: preserve-3d;
   transform: rotateX(11deg) rotateY(-16deg);
@@ -1616,7 +1622,7 @@ dialog p {
 .login-access {
   display: grid;
   place-items: center;
-  padding: clamp(24px, 5vw, 80px);
+  padding: var(--login-inset) clamp(1rem, 3vw, 5rem);
   background: radial-gradient(ellipse at 92% 10%, #c39a5942, transparent 60%);
 }
 .login-card {
@@ -1761,17 +1767,8 @@ dialog p {
   .login-page {
     grid-template-columns: 1fr 1fr;
   }
-  .login-story {
-    padding: 34px 24px;
-  }
   .login-story h1 {
     font-size: 38px;
-  }
-  .login-access {
-    padding: 28px;
-  }
-  .login-intro {
-    padding: 36px 0;
   }
 }
 @media (max-width: 600px) {
@@ -1947,12 +1944,7 @@ dialog p {
     display: block;
   }
   .login-story {
-    padding: 26px 24px;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .login-intro {
-    padding: 4px 0 0;
+    padding: var(--login-inset) 1rem 0;
   }
   .login-story h1 {
     font-size: 34px;
@@ -1960,9 +1952,6 @@ dialog p {
   }
   .login-story p {
     font-size: 13px;
-  }
-  .login-access {
-    padding: 24px 16px 36px;
   }
   .login-card h2 {
     font-size: 24px;
