@@ -164,7 +164,7 @@ export default function Gateway() {
 }
 
 function TransferList() {
-  const { auth } = useSession();
+  const { auth, refreshVisitorQuota } = useSession();
   const navigate = useNavigate();
   const action = useAction();
   const [selection, setSelection] = useState("benign");
@@ -235,6 +235,7 @@ function TransferList() {
     );
     setProgress(null);
     if (result) {
+      refreshVisitorQuota();
       toast(
         `${label}: ${result.state.replaceAll("_", " ")}`,
         result.state === "BLOCKED" ? "error" : "success",
