@@ -92,10 +92,12 @@ def main():
         # 3. The real flow: a shifted copy of the synthetic source is blocked by the content-defined profile (rs-policy-v4 keeps the
         #    rs-policy-v2 rules), a benign file is allowed, and the synthetic canary, encoded in base64, is blocked. That is exactly the 3 submissions a session has.
         blocked = transfer("source_shifted", "BLOCKED")
+        expect(banner).to_contain_text("2 of 3 submissions left")
         assert blocked["scan"]["decision"]["reason"] == "CDC_THRESHOLD_MET", blocked["scan"]["decision"]
         expect(page.get_by_role("button", name="Verified download", exact=True)).to_have_count(0)
         passed("shifted protected source is blocked by the content-defined profile")
         allowed = transfer("benign", "ALLOWED")
+        expect(banner).to_contain_text("1 of 3 submissions left")
         expect(page.get_by_role("button", name="Verified download", exact=True)).to_be_visible()
         page.get_by_role("button", name="Verified download", exact=True).click()
         with page.expect_download() as download:
@@ -111,6 +113,7 @@ def main():
         # The third and last submission of this session: the synthetic canary sample (a public test token, never a real one),
         # encoded in base64. Rule set rs-policy-v4 decodes it and finds the token inside.
         canary = transfer("canary_base64", "BLOCKED")
+        expect(banner).to_contain_text("0 of 3 submissions left")
         assert canary["scan"]["decision"]["reason"] == "CANARY_TOKEN_MATCHED", canary["scan"]["decision"]
         expect(page.locator(".verdict-why")).to_contain_text("Canary token found")
         expect(page.locator(".verdict-why")).to_contain_text("found inside base64")
@@ -119,6 +122,7 @@ def main():
         expect(page.get_by_role("button", name="Verified download", exact=True)).to_have_count(0)
         assert "RSC1-" not in page.locator("body").inner_text(), "the interface must never show a token"
         passed("base64 encoded synthetic canary is blocked with CANARY_TOKEN_MATCHED, the span is shown and the interface shows no token")
+        passed("visitor submission quota updates after each verdict without a page reload")
 
         # 4. The visitor's own audit trail and the signed head.
         page.goto(origin + "/sandbox-audit"); ready()

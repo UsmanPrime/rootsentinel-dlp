@@ -19,6 +19,7 @@ type Session = {
   problem: unknown;
   setAuth: (auth: AuthView | null) => void;
   check: () => void;
+  refreshVisitorQuota: () => void;
 };
 const Context = createContext<Session | null>(null);
 export function SessionProvider({ children }: { children: ReactNode }) {
@@ -35,6 +36,32 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setExpired(false);
     setVisitorEnded(false);
     setProblem(null);
+  }, []);
+  const refreshVisitorQuota = useCallback(() => {
+    const session = current.current;
+    if (!session?.visitor) return;
+    void api<AuthView | undefined>("/auth/session")
+      .then((next) => {
+        const remaining = next?.visitor?.submissions_remaining;
+        if (next?.user.id !== session.user.id || remaining === undefined)
+          return;
+        update((value) => {
+          if (
+            !value?.visitor ||
+            value.user.id !== session.user.id ||
+            value.visitor.submissions_remaining <= remaining
+          )
+            return value;
+          // Concurrent responses can arrive out of order. Quota only decreases within this session.
+          return {
+            ...value,
+            visitor: { ...value.visitor, submissions_remaining: remaining },
+          };
+        });
+      })
+      .catch(() => {
+        // Leave sign-in and the completed transfer intact if the quota refresh fails.
+      });
   }, []);
   useEffect(() => {
     const controller = new AbortController();
@@ -75,6 +102,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         problem,
         setAuth,
         check: () => setRevision((x) => x + 1),
+        refreshVisitorQuota,
       }}
     >
       {children}
