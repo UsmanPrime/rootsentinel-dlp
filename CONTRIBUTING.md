@@ -1,11 +1,10 @@
 # Contributing
 
-Use small changes tied to the current approved phase. Describe the behavior and
-actual tests run. Do not fabricate contributions, benchmarks, test outputs or commits.
+Keep changes focused and describe the behavior and verification in the pull request.
 
-Before committing: inspect the diff, run relevant backend/frontend checks, verify
-synthetic fixture manifests, and check that no runtime data, secrets, instructor
-documents or sensitive paths are staged. Public evidence must be sanitized.
+Before committing, inspect the diff, run the relevant checks and verify the synthetic
+fixture manifests. Review staged files for runtime data, credentials, instructor
+documents and machine-specific paths.
 
 Backend checks run from `backend`; frontend checks run from `frontend`. See
 [testing](docs/testing.md) and the [developer guide](docs/developer-guide.md). Stop
@@ -19,5 +18,4 @@ not replace server authorization. New features must not weaken failure behavior.
 
 `main` is protected. Work on a branch and merge only after CI passes. A push to
 `main` deploys the hosted demo once its checks pass, so treat every push to `main`
-as a deploy ([deployment](docs/deployment.md)). Do not add a license until the team
-has selected one.
+as a deploy ([deployment](docs/deployment.md)).
