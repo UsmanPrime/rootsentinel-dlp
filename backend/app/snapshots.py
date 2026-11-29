@@ -58,7 +58,11 @@ class SnapshotStore:
                         identifier = str(UUID(entry.name[:-5]))
                     except ValueError:
                         continue
-                    result.append((identifier, entry.stat(follow_symlinks=False).st_mtime))
+                    try:
+                        modified = entry.stat(follow_symlinks=False).st_mtime
+                    except FileNotFoundError:
+                        continue
+                    result.append((identifier, modified))
                 if len(result) >= limit:
                     break
         return result
