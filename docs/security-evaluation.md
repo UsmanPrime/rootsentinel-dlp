@@ -40,12 +40,12 @@ release, and hosted infrastructure. Timings vary with machine and load.
 ## Reproduce
 
 Install the backend development requirements in the project virtual environment.
-From the repository root, pass an existing work directory on the approved
-evidence drive and write to a new results file.
+From the repository root, pass an external work directory and write to a new results file.
 
 ```powershell
 $rsPython = "$env:LOCALAPPDATA\RootSentinel\venvs\phase02\Scripts\python.exe"
-$rsEvidence = 'D:\RootSentinel-Work\performance\final-application'
+$rsEvidence = Join-Path $env:LOCALAPPDATA 'RootSentinel\evaluation'
+New-Item -ItemType Directory -Force $rsEvidence | Out-Null
 & $rsPython -B scripts/evaluate_security.py --work-dir $rsEvidence --samples 3 --output "$rsEvidence\results.json"
 ```
 
