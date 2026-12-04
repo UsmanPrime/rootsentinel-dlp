@@ -124,29 +124,3 @@ Decisions taken during the review, with the safer option chosen:
 
 None. Prettier, axe-core and Playwright were already project dependencies. pytest-cov and the scanners ran from separate
 local environments, `npx` or pinned container images, and are not part of the repository.
-
-## Documents
-
-| File | Decision | Reason |
-|---|---|---|
-| `README.md` | Keep, rewritten | Entry point; product only |
-| `SECURITY.md`, `CONTRIBUTING.md`, `.env.example` | Keep, corrected | Repository hygiene and configuration reference |
-| A root-level local instructions file | Untracked | Local working notes, not for readers; kept on disk and excluded locally |
-| `docs/master-plan.md` | Removed | Internal plan; priorities and deliverables moved to `requirements.md`, phase gates to the evidence index |
-| `docs/architecture.md`, `threat-model.md`, `cryptographic-spec.md`, `detection-spec.md`, `policy-spec.md`, `transfer-spec.md`, `audit-spec.md`, `staging-spec.md`, `authentication.md`, `database.md`, `api.md`, `openapi.json` | Keep, corrected | Course-required specifications |
-| `docs/deployment.md`, `developer-guide.md`, `frontend.md`, `testing.md` | Keep, corrected or reorganized | Operation, development, interface and test documentation |
-| `docs/requirements.md` | Keep, statuses updated | Course traceability |
-| `docs/research.md` | Keep, corrected | Research references |
-| `docs/evidence/*` | Keep; punctuation fixes only | Course evidence is never removed or rewritten |
-| `docs/screenshots/*` | Added | Current interface for the README |
-
-## Removed references
-
-Development tool names were removed from tracked files without changing the recorded facts: the internal plan's tool lines
-(file removed), the requirements' time-budget sentence, two lines in the Phase 01 record (a local browser-automation folder and
-a sandboxed command environment), the Phase 04 note on the commit-message correction (now "an automatically added
-`Co-Authored-By` attribution trailer"), the Phase 06A source line ("read from the dashboard, read only"), the publication
-audit's forbidden folder names (now a generic rule for hidden folders and unlisted root notes), and the ignore files' tool
-folder entries (now generic rules). A word-bounded search of every tracked file finds none of the tool or assistant names;
-`frontend/package-lock.json` has none either. One commit message body in the Git history names the local notes file and
-cannot change without rewriting history, which was not done.

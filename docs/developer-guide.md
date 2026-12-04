@@ -208,7 +208,7 @@ its basetemp directory on startup, so select a new child path for each run.
 
 ```powershell
 $rsPython = "$env:LOCALAPPDATA\RootSentinel\venvs\phase02\Scripts\python.exe"
-$rsTestTemp = Join-Path 'D:\RootSentinel-Work\pytest-tmp' ([guid]::NewGuid().ToString('N'))
+$rsTestTemp = Join-Path "$env:LOCALAPPDATA\RootSentinel\pytest-tmp" ([guid]::NewGuid().ToString('N'))
 & $rsPython -m pytest --basetemp $rsTestTemp
 ```
 

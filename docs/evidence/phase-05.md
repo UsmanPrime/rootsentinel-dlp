@@ -27,10 +27,10 @@ added under `backend/` is the test harness `backend/tests/agent_server.py`.
 | `scripts/fixtures.py` | 11 synthetic fixture manifests verified |
 | `scripts/frontend_contracts.py --check` | 39 contracts verified |
 | `scripts/source_corpus.py` | 8 synthetic corpus manifests verified |
-| `scripts/audit_publication.py` | 194 candidates, **0 findings** (the local-only handoff file is excluded via `.git/info/exclude`) |
+| `scripts/audit_publication.py` | 194 candidates, **0 findings** |
 | Frontend `npm run typecheck`, `npm test`, `npm run build` | typecheck passed; **19 tests passed**; build passed (output to an external directory; the four existing `use client` warnings) |
 | `git diff --check` | clean |
-| `scripts/demo_phase05.py` end to end on a disposable gateway | **13 of 13 checks passed** in 92 s, twice (the second run produced `phase-05-demo.json`) |
+| `scripts/demo_agent.py` end to end on a disposable gateway | **13 of 13 checks passed** in 92 s, twice (the second run produced `phase-05-demo.json`) |
 
 ## Hosted CI (GitHub Actions, branch `phase-05-candidate`)
 
@@ -89,7 +89,7 @@ docs-only commit records these results; its own CI run is listed on the Actions 
 | 10 | `test_no_credentials_cookies_or_tokens_leak_…` (password, session cookie and CSRF searched in logs, journal, reports and names), `test_cli_has_no_password_option_and_rejects_abbreviations`, credentials file rules, `scripts/audit_publication.py` 0 findings | PASS locally |
 | 11 | `agent` (Ubuntu, Python 3.12 and 3.13) and `agent-windows` (Python 3.13) jobs added to `.github/workflows/ci.yml` | PASS on hosted CI: run `42268818788`, `agent` (3.12, 3.13) and `agent-windows` (3.13) all succeeded |
 | 12 | Backend 172 + 606 subtests, boundary diffs empty, existing five CI jobs unchanged in the workflow | PASS locally; hosted: `backend` (3.12, 3.13) and `postgres` jobs succeeded in run `42268818788` |
-| 13 | `scripts/demo_phase05.py`, [staging-spec](../staging-spec.md), threat-model section, this file | delivered |
+| 13 | `scripts/demo_agent.py`, [staging-spec](../staging-spec.md), threat-model section, this file | delivered |
 
 Linux-only, and run on hosted Linux in the `agent` jobs (97 passed, 2 skipped, run `42268818788`): symlink swap rejection with `O_NOFOLLOW`, FIFO, POSIX mode checks, directory fsync,
 and the second-uid permission-separation test (`test_a_second_uid_can_fill_staging_but_cannot_write_outbound_while_the_agent_delivers`),
