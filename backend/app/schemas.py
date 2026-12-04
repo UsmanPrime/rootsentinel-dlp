@@ -37,7 +37,7 @@ class AuthView(Schema):
     visitor: VisitorInfo | None = None
 
 
-RuleSet = Literal["rs-policy-v1", "rs-policy-v2", "rs-policy-v3", "rs-policy-v4", "rs-policy-v5"]
+RuleSet = Literal["rs-policy-v1", "rs-policy-v2", "rs-policy-v3", "rs-policy-v4", "rs-policy-v5", "rs-policy-v6"]
 
 
 class PolicyInput(Schema):
@@ -189,12 +189,23 @@ class EncodingInfo(Schema):
     omitted_after: int = 0
 
 
+TransformStep = Literal["utf16-le", "utf16-be", "crlf-to-lf", "hex", "base32", "zip"]
+
+
+class TransformInfo(Schema):
+    """The applied steps and size of a v6 view. Intervals count bytes in that view."""
+    steps: tuple[TransformStep, ...]
+    transformed_size: int
+    member_index: int | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class ProfileEvidence(Schema):
     profile_id: str
     chunk_count: int
     matches: list[ProfileMatch]
     # Left out of the output when absent (this field only), so the evidence of rule sets v1 to v3 is unchanged.
     encoding: EncodingInfo | None = Field(default=None, exclude_if=lambda value: value is None)
+    transform: TransformInfo | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DetectionView(Schema):

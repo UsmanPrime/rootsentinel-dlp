@@ -52,6 +52,12 @@ and transparency routes of the privileged roles, checkpoints, maintenance and si
 A visitor's scan is matched against the synthetic seed assets only (`assets.synthetic`). A real protected asset
 that an administrator registers is never consulted for a visitor, so a visitor cannot probe it.
 
+The exact and renamed gateway marker choices upload the same registered
+2,560-byte synthetic seed with different filenames. Source variants use
+the separate source seed. Visitors use these examples independently of the
+authenticated eight-block teaching fixture. The scoped matchers apply to
+v6 text and archive views when that policy is explicitly selected.
+
 ## Isolation and what real users see
 
 * A visitor sees only their own scans, transfers, releases and audit events. Another visitor's identifier answers

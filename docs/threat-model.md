@@ -4,7 +4,7 @@
 
 | Exposure | Control | Residual risk |
 |---|---|---|
-| Encoded or edited copies | Versioned fixed SHA-256, FastCDC, canary, base64 and Winnowing rules | Byte transforms and unsupported formats can erase useful evidence |
+| Encoded or edited copies | Versioned raw matchers, bounded Base64 and opt-in v6 text, encoding and ZIP views | Unsupported formats and edits below thresholds can erase useful evidence |
 | Receipt misuse | Authorization and audit correlation for receipt verification. Separate owner and single-use checks for release | A receipt depends on the service's shared secret and retained audit evidence |
 | Audit export disclosure or overload | ADMIN authorization, exact origin, CSRF, verification and commit before delivery, visitor exclusion, fixed projection, one concurrent export per worker | Authorized recipients can redistribute the projected metadata. Independent verification requires the audit evidence workflow |
 | Overstated detection coverage | Synthetic labels, separate raw and policy results, published latency boundaries and denominator definitions | A classroom corpus cannot establish accuracy on production data |
@@ -54,9 +54,10 @@ flowchart LR
 | Concurrent policy/registry edit | Shared state transaction lock and optimistic version preconditions | Serialized writes limit throughput |
 | Infrastructure failure | Rollback and INDETERMINATE response, never authorized release | Unavailable DB cannot persist its own failure |
 | Logs disclose input | Allowlisted errors, hidden SQL parameters, no body logging; sentinel tests | Operator/infrastructure logs still need review |
-| Public upload exposure | Default `public_demo` mode denies all operational API routes; the hosted demo has no anonymous access (operator-provisioned accounts only) | An anonymous visitor mode with synthetic fixtures is an open decision and is not implemented |
+| Public upload exposure | Visitor mode creates a scoped sandbox with synthetic assets and canaries, limited submissions and default-deny route access. Operational accounts keep their own authorization checks | Public clients share host capacity. A visitor can observe only their own activity and synthetic matches |
 | Shifted content, or content with bytes inserted or removed | Closed under policy rule set `rs-policy-v2`: the content-defined profile `rs-cdc-gear-v1` finds the chunks behind the change (`test_profiles.py`, `test_cdc.py`). Open under `rs-policy-v1`, where the miss is still asserted | Needs an asset version that carries content-defined chunks; repetitive content without a cut point and files of very few chunks can still be missed; see the [detection specification](detection-spec.md#testable-limitations) |
-| Re-encoded or compressed content (line endings, UTF-16, zlib, archives) | Not detected by either profile; reproducible limitation tests. Base64 is decoded under `rs-policy-v4` (see the base64 delta below) | Open until a normalising winnowing profile exists. No semantic analysis |
+| Re-encoded or compressed content | V4 adds bounded Base64. V6 adds bounded independent views for supported text, encodings and ZIP entries | No recursive v6 transformations or document semantics. Unsupported formats and below-threshold edits remain outside coverage |
+| Archive expansion and unsafe entries | V6 validates structure and bounds directory bytes, entry count, expansion and evidence. It refuses unsupported archives and never extracts entries to disk | Inspection uses worker capacity and can refuse legitimate archives. Hosted latency readiness remains unverified |
 | Chosen chunk boundaries | The gear table is public, so a sender can predict the cut points of a file. Minimum 512 and maximum 8,192 bytes bound every chunk; evidence caps bound lookups | A sender who edits inside every chunk defeats chunk matching, as editing every block defeats block matching |
 | Transfers outside this application | No claim of prevention | All other network/OS exfiltration paths remain possible |
 
@@ -122,7 +123,7 @@ staging directory (bytes, names, links, timing) and the network path to the gate
 | Copy a protected file under another name | Server-side exact/block match, quarantine, no release (`test_c2_…`) | Names are never trusted either way |
 | Partial copy of protected content | Block threshold applies (`test_c3_…`: two aligned blocks and a single aligned block blocked) | Below-threshold copies are allowed by policy |
 | Shifted copy, or copy with an inserted line | Blocked and quarantined when the gateway's active policy uses rule set `rs-policy-v2` (`test_profiles.py`). Under `rs-policy-v1`, the default of a fresh gateway and of the agent's test gateway, not detected; **asserted as known misses** (`test_c3_…`) | The agent has no detection of its own; the outcome is the gateway policy's |
-| CRLF, UTF-16, compressed or archived copy | Not detected; **asserted as known misses** | Neither profile sees re-encoded content; no decoding. Open until a winnowing profile exists |
+| CRLF, UTF-16, compressed or archived copy | The historical fixed-policy staging tests assert known misses. The gateway can inspect supported forms if v6 is active | The agent uses the gateway verdict and has no separate decoder |
 | Symlink, junction, hardlink, FIFO or device placed in staging | Classified by `lstat`, rejected and never read (`test_c5_…`, `test_fsutil_cli.py`); symlink swapped after observation is not followed (POSIX `O_NOFOLLOW`) | Windows has no `dir_fd`: a small check-to-use window remains against a hostile writer who can replace operator-owned parents |
 | Nested folder to smuggle content | Nonrecursive; nested files are never read and never delivered | They stay in staging unscanned |
 | File still being written | Stability polling; `.ready` hint (`test_c4_…`) | A paused writer looks finished; a partial file may be delivered, then the whole file later |
@@ -215,7 +216,7 @@ What canary tokens (rule set `rs-policy-v3`) add to the gateway, and what they d
 | A canary block is released or bypassed | The block follows the normal BLOCK path: no release, no role bypass, an incident of severity HIGH (`test_a_canary_block_never_delivers_and_admins_have_no_bypass`) | An administrator can choose an older rule set in a new, audited policy version |
 | A canary is edited or removed to hide a hit | Append-only except one revocation: the trigger allows only `revoked_at` NULL to a value with every other column unchanged, and refuses deletes (`test_table_has_no_plaintext_column_and_is_revoke_only`) | A database owner can drop the trigger, as with every append-only table |
 | A flood of look-alike strings exhausts the scan | At most 10,000 distinct candidates per upload, then INDETERMINATE (`test_too_many_candidates_fail_closed`); the scan time added is about 0.3 ms per MiB | None added |
-| Re-encoding, compression, retyping, screenshots | Not controlled, except base64 under rule set `rs-policy-v4` (see below). Documented in the limitations of [canary tokens](canary-tokens.md#limitations) | Content in UTF-16 or archives passes, and so does base64 under an older rule set |
+| Re-encoding, compression, retyping, screenshots | V4 checks supported Base64. V6 also checks supported normalized text, whole-input encodings and ZIP entries | Unsupported views and altered or split tokens can be missed. See [canary limits](canary-tokens.md#limitations) |
 
 ## Base64 decode layer (delta)
 

@@ -16,11 +16,23 @@ import {
 } from "./Verdict";
 import { useSession } from "../lib/session";
 
+const transformNames = {
+  "utf16-le": "UTF-16 LE to UTF-8",
+  "utf16-be": "UTF-16 BE to UTF-8",
+  "crlf-to-lf": "CRLF to LF",
+  hex: "Whole-input hexadecimal",
+  base32: "Whole-input Base32",
+  zip: "ZIP entry",
+};
+
 export function Evidence({ scan }: { scan: ScanView }) {
   const { auth } = useSession();
   const privileged = auth!.user.role !== "EMPLOYEE";
   const canary = canaryMatches(scan);
   const decoded = decodedEvidence(scan);
+  const transformed = (scan.detection.profiles ?? []).filter(
+    (profile) => profile.transform,
+  );
   // Present only when the policy that judged this scan evaluated the content-defined profile.
   const content = profileEvidence(scan).find(
     (profile) => profile.profile_id === CDC_PROFILE,
@@ -124,6 +136,28 @@ export function Evidence({ scan }: { scan: ScanView }) {
               were judged: the decision does not depend on what is shown.
             </p>
           )}
+        </>
+      )}
+      {transformed.length > 0 && (
+        <>
+          <h3>Matches in transformed content</h3>
+          <p className="tiny muted">
+            Each view is evaluated separately. Byte ranges in this evidence
+            refer to the transformed view.
+          </p>
+          <ul className="profile-list">
+            {transformed.map((entry, index) => (
+              <li key={index}>
+                {entry
+                  .transform!.steps.map((step) => transformNames[step])
+                  .join(", ")}{" "}
+                {entry.transform?.member_index != null &&
+                  `${entry.transform.member_index + 1} `}
+                · {bytes(entry.transform!.transformed_size)} ·{" "}
+                {entry.profile_id} · {entry.matches.length} matches
+              </li>
+            ))}
+          </ul>
         </>
       )}
       <h3>

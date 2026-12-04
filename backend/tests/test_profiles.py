@@ -467,7 +467,8 @@ def test_rule_set_v2_evaluation(view, rules, expected):
 
 def test_rule_sets_name_their_profiles():
     assert RULE_SETS == {RULE_SET_V1: (FIXED,), RULE_SET_V2: (FIXED, CDC), RULE_SET_V3: (FIXED, CDC),
-                         RULE_SET_V4: (FIXED, CDC), "rs-policy-v5": (FIXED, CDC, profiles.WINNOWING_ID)}
+                         RULE_SET_V4: (FIXED, CDC), "rs-policy-v5": (FIXED, CDC, profiles.WINNOWING_ID),
+                         "rs-policy-v6": (FIXED, CDC, profiles.WINNOWING_ID)}
     assert profiles_for(RULE_SET_V1) == (FIXED,) and profiles_for(RULE_SET_V2) == (FIXED, CDC) and profiles_for(RULE_SET_V3) == (FIXED, CDC)
     assert profiles_for(RULE_SET_V4) == (FIXED, CDC)
     with pytest.raises(Indeterminate, match="POLICY_UNAVAILABLE"):

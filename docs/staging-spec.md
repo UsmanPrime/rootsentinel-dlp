@@ -26,9 +26,10 @@ interception, not a kernel driver, and not protection against a compromised host
 account or key, or an administrator. A directory watcher alone cannot prevent exfiltration; the
 protection exists only where the organisation makes the agent's outbound directory the *only* way out.
 
-Content limits are those of fixed 1 KiB block matching ([detection](detection-spec.md)): shifted, re-encoded
-(CRLF, UTF-16), compressed or archived copies and copies below the policy threshold are **known misses**.
-The tests assert these misses explicitly so they cannot be hidden. Files over 10 MiB are rejected by the
+The active gateway policy sets the content limits. The original fixed-policy tests
+assert misses for shifted, CRLF, UTF-16, archived and below-threshold copies.
+An opt-in v6 gateway adds bounded transformed views without changing the agent.
+See the [detection specification](detection-spec.md). Files over 10 MiB are rejected by the
 agent and never scanned or delivered. The gateway's own upload cap is lower (default 1 MiB, at most 2 MiB), so a file between
 that cap and 10 MiB is answered 413 `INPUT_TOO_LARGE`; the agent holds that file (`SUBMIT_REJECTED:INPUT_TOO_LARGE`) and delivers nothing. Files in subdirectories are not scanned (nonrecursive).
 

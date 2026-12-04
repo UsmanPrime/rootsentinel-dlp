@@ -4,6 +4,7 @@ import {
   api,
   ApiError,
   fixture,
+  gatewayFixture,
   jsonBody,
   mimeBase64,
   SYNTHETIC_CANARY_TOKEN,
@@ -77,8 +78,27 @@ describe("HTTP boundary", () => {
   });
   it("keeps renamed fixtures byte-identical and uneven fixtures genuinely uneven", () => {
     expect(fixture("protected")).toEqual(fixture("renamed"));
+    expect(fixture("protected").byteLength).toBe(8192);
+    expect(
+      createHash("sha256").update(fixture("protected")).digest("hex"),
+    ).toBe("1b329c7adc4531cda13b42ce9981c2ae1e247e1618dde3c28baa94888e99b31d");
     expect(fixture("odd").byteLength).toBe(2049);
     expect(fixture("empty").byteLength).toBe(0);
+  });
+  it("uses registered marker bytes for the gateway and retains the teaching copies", () => {
+    const marker = gatewayFixture("protected");
+    expect(marker.byteLength).toBe(2560);
+    expect(createHash("sha256").update(marker).digest("hex")).toBe(
+      "514e87ddc847ecd1ca779d0ccbb2e7cd85cafe0aaa1d59d7e0a8101b9d8bfb64",
+    );
+    expect(gatewayFixture("renamed")).toEqual(marker);
+    expect(gatewayFixture("partial")).toEqual(marker.slice(0, 2048));
+    expect(gatewayFixture("modified")[0]).toBe(33);
+    expect(gatewayFixture("modified").slice(1)).toEqual(marker.slice(1));
+    expect(gatewayFixture("shifted")[0]).toBe(33);
+    expect(gatewayFixture("shifted").slice(1)).toEqual(marker);
+    expect(gatewayFixture("teaching_renamed")).toEqual(fixture("protected"));
+    expect(gatewayFixture("teaching_partial")).toEqual(fixture("partial"));
   });
   it("builds the synthetic canary sample byte for byte as the server's fixture", () => {
     // The same bytes as backend/app/canaries.synthetic_decoy() and fixtures/canary/synthetic-canary-v1.txt.

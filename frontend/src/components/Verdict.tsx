@@ -8,7 +8,7 @@ import type {
   ScanView,
 } from "../lib/contracts";
 import { useGet } from "../lib/hooks";
-import { bytes, short } from "../lib/errors";
+import { bytes, reasonText, short } from "../lib/errors";
 import { CoverageBar } from "./CoverageBar";
 
 export const FIXED_PROFILE = "rs-fixed-sha256-v1";
@@ -41,9 +41,8 @@ export function coverageShare(match: {
  * an older contract has none, and then the fixed profile's entry is derived from the block matches.
  */
 export function profileEvidence(scan: ScanView): ProfileEvidence[] {
-  // Entries that carry an encoding describe content found inside base64 (rs-policy-v4); they are listed apart.
   const listed = (scan.detection.profiles ?? []).filter(
-    (profile) => !profile.encoding,
+    (profile) => !profile.encoding && !profile.transform,
   );
   if (listed.length) return listed;
   return [
@@ -65,8 +64,9 @@ export function profileEvidence(scan: ScanView): ProfileEvidence[] {
 /** The registered canaries found in the content: the canary id, how many times, and the byte offsets (first ones). */
 export function canaryMatches(scan: ScanView) {
   return (
-    (scan.detection.profiles ?? []).find((p) => p.profile_id === CANARY_PROFILE)
-      ?.matches ?? []
+    (scan.detection.profiles ?? []).find(
+      (p) => p.profile_id === CANARY_PROFILE && !p.transform && !p.encoding,
+    )?.matches ?? []
   );
 }
 
@@ -195,6 +195,17 @@ export function comparison(
     return "A registered canary token was found, so thresholds do not apply.";
   if (reason === "EXACT_PROTECTED_FILE")
     return "Exact matches block regardless of the thresholds.";
+  if (reason === "NORMALIZED_EXACT_PROTECTED_FILE")
+    return "A normalized text view exactly matched registered bytes.";
+  if (reason === "NORMALIZED_BLOCK_THRESHOLD_MET")
+    return "One normalized text view met the fixed-block threshold.";
+  if (reason === "NORMALIZED_CDC_THRESHOLD_MET")
+    return "One normalized text view met the content-defined threshold.";
+  if (
+    (reason.startsWith("DECODED_") || reason.startsWith("ZIP_")) &&
+    reasonText[reason]
+  )
+    return reasonText[reason];
   if (reason === "RESCAN_LIMIT_EXCEEDED")
     return "The decoded size of this file exceeded the decoder's bound, so it is blocked whatever the thresholds are.";
   if (reason === "WINNOWING_THRESHOLD_MET")
@@ -289,7 +300,9 @@ export function VerdictExplanation({
       <h2 id="verdict-why-title">Why this decision</h2>
       <p className="why-rule">
         <strong>{scan.decision.outcome}</strong>{" "}
-        {RULES[reason] ?? `Recorded reason: ${reason.replaceAll("_", " ")}.`}
+        {RULES[reason] ??
+          reasonText[reason] ??
+          `Recorded reason: ${reason.replaceAll("_", " ")}.`}
       </p>
       {canaryMatches(scan).length > 0 && (
         <p className="help-text">

@@ -187,6 +187,12 @@ labeled evidence; restarting resets only UI progress and never deletes records.
 Progress is kept in memory, so reloading starts a new walkthrough. Separate browser
 tabs keep the guide open while exploring a record.
 
+The gateway's exact and renamed marker choices use the registered synthetic
+seed bytes. The authenticated eight-block choices use the sample registered
+from Protected Assets. Opt-in v6 displays matched transformations separately
+from the original upload's evidence. A ZIP match identifies the entry by
+index. Manifest and download verification always use the uploaded file.
+
 Register the three-chunk fixture from Assets to demonstrate the recursive uneven
 tree. The empty-input action performs a real scan; empty files cannot become
 protected assets. Encodings and compressed data remain documented blind spots, and so do

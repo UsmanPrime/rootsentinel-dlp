@@ -1,13 +1,14 @@
 """Persist a complete evaluation atomically; failures cannot persist ALLOW."""
 from sqlalchemy import select
 
-from . import canaries, profiles, winnowing_eval
+from . import canaries, profiles, transforms, winnowing_eval
 from .canaries import CANARY_ID
 from .crypto import fingerprint_bytes
 from .detection import detect
 from .errors import DomainError, Indeterminate
 from .models import MatchEvidence, PolicyDecision, PolicyVersion, RegistryState, ScanEvaluation
-from .policy import DETECTORS, RULE_SET_V4, RULE_SET_V5, active_policy, evaluate, policy_view, profiles_for
+from .policy import (DETECTORS, RULE_SET_V4, RULE_SET_V5, RULE_SET_V6, WINNOWING_RULE_SETS,
+                     active_policy, evaluate, policy_view, profiles_for)
 from .rescan_eval import MAX_DECODED_ENTRIES, Decoded, decode_upload, rescan_upload
 from .registry import lock_state
 from .schemas import DecisionView, DetectionView, MatchView, ProfileEvidence, ScanView
@@ -23,7 +24,7 @@ def predecode(snapshot) -> Decoded:
 
 def needs_winnowing(s):
     return s.scalar(select(PolicyVersion.rule_set).join(RegistryState, RegistryState.policy_id == PolicyVersion.id)
-                    .where(RegistryState.id == 1)) == RULE_SET_V5
+                    .where(RegistryState.id == 1)) in WINNOWING_RULE_SETS
 
 
 def _shown_decoded(legacy, winnowed, omitted):
@@ -51,34 +52,41 @@ def run_scan(s, principal, filename, snapshot, decoded: Decoded | None = None, *
     policy = active_policy(s, state)
     if principal.role == "VISITOR":
         require_consistent_seeds(s)
-    if policy.rule_set == RULE_SET_V5 and winnowing is None:
+    use_winnowing = policy.rule_set in WINNOWING_RULE_SETS
+    if use_winnowing and winnowing is None:
         raise winnowing_eval.PreparationRequired
     # The policy's rule set names the profiles to evaluate. rs-policy-v1 evaluates the fixed profile only.
     detection = detect(s, fp, state.revision)
     profile_ids = profiles_for(policy.rule_set)
     detection = profiles.extend(s, snapshot.data, detection, (p for p in profile_ids if p != profiles.WINNOWING_ID)
-                                if policy.rule_set == RULE_SET_V5 else profile_ids)
+                                if use_winnowing else profile_ids)
     # Detectors that read the upload alone (rs-policy-v3: canary tokens). Their evidence is stored with the scan.
     if CANARY_ID in DETECTORS.get(policy.rule_set, ()):
         detection = canaries.extend(s, snapshot.data, detection)
-    if policy.rule_set in (RULE_SET_V4, RULE_SET_V5):
+    if policy.rule_set == RULE_SET_V4 or use_winnowing:
         # rs-policy-v4 also judges what is encoded inside the upload. The decoded evidence is added after the decision
         # (the rules read the upload's own evidence by profile id) and is stored with the scan like the rest.
         rescan = rescan_upload(s, snapshot.data, state.revision, decoded=decoded)
         winnowed, error = [], None
-        if policy.rule_set == RULE_SET_V5 and not rescan.limit_exceeded:
+        if use_winnowing and not rescan.limit_exceeded:
             try:
                 winnowed = winnowing_eval.evaluate_layers(s, winnowing)
             except Indeterminate as exc:
                 error = exc.code
-        decision = evaluate(detection, policy_view(policy), rescan=rescan, winnowed=winnowed, winnowing_error=error)
+        legacy_policy = policy_view(policy)
+        if policy.rule_set == RULE_SET_V6:
+            legacy_policy = legacy_policy.model_copy(update={"rule_set": RULE_SET_V5})
+        decision = evaluate(detection, legacy_policy, rescan=rescan, winnowed=winnowed, winnowing_error=error)
         evidence = ([*winnowed[:1], *_shown_decoded(rescan.evidence, winnowed[1:], rescan.omitted)]
-                    if policy.rule_set == RULE_SET_V5 else rescan.evidence)
+                    if use_winnowing else rescan.evidence)
+        if policy.rule_set == RULE_SET_V6 and decision.outcome == "ALLOW":
+            decision, transformed_evidence = transforms.evaluate(s, snapshot.data, state.revision, legacy_policy, decision)
+            evidence = [*evidence, *transformed_evidence]
         detection = detection.model_copy(update={"profiles": [*detection.profiles, *evidence]})
     else:
         decision = evaluate(detection, policy_view(policy))
     additional = [e.model_dump(mode="json") for e in detection.profiles
-                  if e.profile_id != profiles.FIXED_ID or e.encoding is not None]
+                  if e.profile_id != profiles.FIXED_ID or e.encoding is not None or e.transform is not None]
     scan = ScanEvaluation(actor_id=principal.id, filename=filename, snapshot_id=snapshot.id,
                           manifest=fp.manifest.to_dict(), registry_revision=state.revision, policy_id=policy.id,
                           profiles=additional or None)

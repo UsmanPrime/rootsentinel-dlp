@@ -33,7 +33,8 @@ from app.db import Database
 from app.errors import Indeterminate
 from app.intake import FrozenInput
 from app.models import CanaryToken, RegistryState, User
-from app.policy import MIN_WINNOWING_DIGESTS, RULE_SETS, RULE_SET_V5, active_policy, change_policy
+from app.policy import (MIN_WINNOWING_DIGESTS, RULE_SET_V1, RULE_SET_V2, RULE_SET_V3, RULE_SET_V4, RULE_SET_V5,
+                        active_policy, change_policy)
 from app.registry import register
 from app.scans import predecode, run_scan
 from app.schemas import PolicyInput
@@ -209,7 +210,7 @@ def evaluate_database(database, samples):
         return result.decision.outcome, result.decision.reason
 
     policy_results = {}
-    for rule_set in RULE_SETS:
+    for rule_set in (RULE_SET_V1, RULE_SET_V2, RULE_SET_V3, RULE_SET_V4, RULE_SET_V5):
         with database.transaction() as session:
             previous = active_policy(session, session.get(RegistryState, 1))
             change_policy(session, actor, PolicyInput(expected_version=previous.id, rule_set=rule_set))

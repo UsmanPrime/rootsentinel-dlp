@@ -13,13 +13,15 @@ RULE_SET_V2 = "rs-policy-v2"
 RULE_SET_V3 = "rs-policy-v3"
 RULE_SET_V4 = "rs-policy-v4"
 RULE_SET_V5 = "rs-policy-v5"
+RULE_SET_V6 = "rs-policy-v6"
+WINNOWING_RULE_SETS = (RULE_SET_V5, RULE_SET_V6)
 RULE_SETS = {RULE_SET_V1: (profiles.FIXED_ID,), RULE_SET_V2: (profiles.FIXED_ID, profiles.CDC_ID),
              RULE_SET_V3: (profiles.FIXED_ID, profiles.CDC_ID), RULE_SET_V4: (profiles.FIXED_ID, profiles.CDC_ID),
-             RULE_SET_V5: (profiles.FIXED_ID, profiles.CDC_ID, profiles.WINNOWING_ID)}
+             **dict.fromkeys(WINNOWING_RULE_SETS, (profiles.FIXED_ID, profiles.CDC_ID, profiles.WINNOWING_ID))}
 # Rule sets that evaluate the content-defined profile and so carry a cdc_threshold.
-CDC_RULE_SETS = (RULE_SET_V2, RULE_SET_V3, RULE_SET_V4, RULE_SET_V5)
+CDC_RULE_SETS = (RULE_SET_V2, RULE_SET_V3, RULE_SET_V4, *WINNOWING_RULE_SETS)
 # Detectors that look at the upload alone (no asset fingerprints). rs-policy-v3 adds the canary token check.
-DETECTORS = {RULE_SET_V3: (CANARY_ID,), RULE_SET_V4: (CANARY_ID,), RULE_SET_V5: (CANARY_ID,)}
+DETECTORS = dict.fromkeys((RULE_SET_V3, RULE_SET_V4, *WINNOWING_RULE_SETS), (CANARY_ID,))
 # The nominal average chunk size and twice the fixed profile's default threshold: no chunk below the normal
 # size blocks on its own. A starting value, to be tuned by the detection evaluation.
 DEFAULT_CDC_THRESHOLD = 2048
@@ -48,7 +50,7 @@ def active_policy(s, state):
     if policy.rule_set not in RULE_SETS or (policy.rule_set in CDC_RULE_SETS) != (policy.cdc_threshold is not None) \
             or (policy.cdc_threshold is not None and not valid_threshold(policy.cdc_threshold)):
         raise Indeterminate("POLICY_UNAVAILABLE")
-    if (policy.rule_set == RULE_SET_V5) != (policy.winnowing_threshold is not None) or (
+    if (policy.rule_set in WINNOWING_RULE_SETS) != (policy.winnowing_threshold is not None) or (
         policy.winnowing_threshold is not None and not 128 <= policy.winnowing_threshold <= 2097152
     ):
         raise Indeterminate("POLICY_UNAVAILABLE")
@@ -166,7 +168,7 @@ def new_policy(s, state, previous, actor_id, *, threshold, block_enabled, rule_s
         cdc_threshold = cdc_threshold or previous.cdc_threshold or DEFAULT_CDC_THRESHOLD
     elif cdc_threshold is not None:
         raise DomainError("INVALID_REQUEST", 422)  # rs-policy-v1 does not evaluate the content-defined profile
-    if rule_set == RULE_SET_V5:
+    if rule_set in WINNOWING_RULE_SETS:
         if winnowing_match.missing_current(s):
             raise DomainError("WINNOWING_BACKFILL_REQUIRED", 409)
         winnowing_threshold = winnowing_threshold or previous.winnowing_threshold or DEFAULT_WINNOWING_THRESHOLD
