@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { api, fixture, request } from "../../api";
+import { api, gatewayFixture, request } from "../../api";
 import type {
   PolicyView,
   ReceiptVerification,
@@ -63,6 +63,65 @@ const receiptStates = new Set([
   "STREAM_FINISHED",
   "DELIVERY_UNKNOWN",
 ]);
+
+const gatewaySamples = {
+  benign: { label: "Benign public note", filename: "public-note.txt" },
+  protected: {
+    label: "Exact protected marker",
+    filename: "protected-marker.txt",
+  },
+  renamed: {
+    label: "Renamed protected marker",
+    filename: "renamed-marker-copy.txt",
+  },
+  partial: {
+    label: "Protected marker, aligned 2 KiB prefix",
+    filename: "marker-partial.txt",
+  },
+  modified: {
+    label: "Protected marker with its first byte replaced",
+    filename: "marker-modified.txt",
+  },
+  shifted: {
+    label: "Short marker with one byte added at the start",
+    filename: "marker-shifted.txt",
+  },
+  source: { label: "Exact source sample", filename: "quote-engine.py" },
+  source_shifted: {
+    label: "Longer source with one byte added at the start",
+    filename: "quote-engine-shifted.py",
+  },
+  source_inserted: {
+    label: "Source sample with an inserted line",
+    filename: "quote-engine-inserted.py",
+  },
+  canary: {
+    label: "Synthetic canary token (v3 and later)",
+    filename: "synthetic-canary.txt",
+  },
+  source_base64: {
+    label: "Source sample as Base64 (v4 and later)",
+    filename: "quote-engine.base64.txt",
+  },
+  canary_base64: {
+    label: "Synthetic canary as Base64 (v4 and later)",
+    filename: "synthetic-canary.base64.txt",
+  },
+  empty: { label: "Empty file", filename: "empty.txt" },
+};
+
+const teachingSamples = {
+  teaching_renamed: {
+    label: "Renamed copy of the eight-block fixture",
+    filename: "renamed-eight-block-copy.txt",
+  },
+  teaching_partial: {
+    label: "Aligned partial copy of the eight-block fixture",
+    filename: "eight-block-partial.txt",
+  },
+};
+
+const samples = { ...gatewaySamples, ...teachingSamples };
 
 export function ReceiptActions({
   id,
@@ -167,7 +226,7 @@ function TransferList() {
   const { auth, refreshVisitorQuota } = useSession();
   const navigate = useNavigate();
   const action = useAction();
-  const [selection, setSelection] = useState("benign");
+  const [selection, setSelection] = useState<keyof typeof samples>("benign");
   const [file, setFile] = useState<File | null>(null);
   const [offset, setOffset] = useState(0);
   const key = useRef<string | null>(null);
@@ -208,11 +267,8 @@ function TransferList() {
     }
     choose(dropped[0] ?? null);
   }
-  const label = file
-    ? transferLabel(file.name)
-    : selection === "renamed"
-      ? "renamed-copy.txt"
-      : "candidate.bin";
+  const label = file ? transferLabel(file.name) : samples[selection].filename;
+  const input = file ?? new Blob([gatewayFixture(selection)]);
   async function submit() {
     if (file && file.size > cap) {
       setValidation(`Choose a file no larger than ${bytes(cap)}.`);
@@ -220,11 +276,10 @@ function TransferList() {
     }
     key.current ??= crypto.randomUUID();
     setProgress(null);
-    const body = file ?? new Blob([fixture(selection)]);
     const result = await action.run(() =>
       uploadWithProgress<TransferView>(
         `/transfers?filename=${encodeURIComponent(label)}`,
-        body,
+        input,
         {
           "Content-Type": "application/octet-stream",
           "Idempotency-Key": key.current!,
@@ -281,36 +336,25 @@ function TransferList() {
                 value={selection}
                 disabled={action.busy}
                 onChange={(e) => {
-                  setSelection(e.target.value);
+                  setSelection(e.target.value as keyof typeof samples);
                   setFile(null);
                   changeInput();
                 }}
               >
-                <option value="benign">Benign public note</option>
-                <option value="protected">Exact protected sample</option>
-                <option value="renamed">Renamed protected copy</option>
-                <option value="partial">Aligned partial copy</option>
-                <option value="modified">Single-byte modification</option>
-                <option value="shifted">
-                  One-byte prefix: known blind spot
-                </option>
-                <option value="source">Exact source sample</option>
-                <option value="source_shifted">
-                  Source sample with a one-byte prefix
-                </option>
-                <option value="source_inserted">
-                  Source sample with an inserted line
-                </option>
-                <option value="canary">
-                  Synthetic canary token (always blocked)
-                </option>
-                <option value="source_base64">
-                  Source sample as base64 (needs rs-policy-v4)
-                </option>
-                <option value="canary_base64">
-                  Synthetic canary as base64 (needs rs-policy-v4)
-                </option>
-                <option value="empty">Empty file</option>
+                {Object.entries(gatewaySamples).map(([name, sample]) => (
+                  <option key={name} value={name}>
+                    {sample.label}
+                  </option>
+                ))}
+                {auth!.user.role !== "VISITOR" && (
+                  <optgroup label="Eight-block fixture from Protected Assets">
+                    {Object.entries(teachingSamples).map(([name, sample]) => (
+                      <option key={name} value={name}>
+                        {sample.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </label>
             <div
@@ -345,7 +389,7 @@ function TransferList() {
               <div>
                 <dt>Input</dt>
                 <dd>
-                  {file ? file.name : `Synthetic: ${selection}`}
+                  {file ? file.name : label}
                   {file && (
                     <button
                       className="icon-button small"
@@ -360,7 +404,7 @@ function TransferList() {
               </div>
               <div>
                 <dt>Size</dt>
-                <dd>{bytes(file?.size ?? fixture(selection).byteLength)}</dd>
+                <dd>{bytes(input.size)}</dd>
               </div>
               <div>
                 <dt>Type</dt>
@@ -408,9 +452,27 @@ function TransferList() {
             </button>
             <p className="tiny muted">
               A network retry reuses the same idempotency key. Changing the
-              input starts a new request. Register the protected sample before
-              demonstrating a match.
+              input starts a new request.
             </p>
+            {auth!.user.role !== "VISITOR" && !file && (
+              <p className="tiny muted">
+                Marker and source examples use the demo seeds. For the
+                eight-block examples, register the eight-block fixture in
+                Protected Assets first.
+              </p>
+            )}
+            {!file && selection === "shifted" && (
+              <p className="tiny muted">
+                The short shifted marker is allowed under the demo v4
+                thresholds.
+              </p>
+            )}
+            {!file && selection === "source_shifted" && (
+              <p className="tiny muted">
+                Content-defined chunks block this longer shifted source under
+                the demo v4 thresholds.
+              </p>
+            )}
           </div>
         </Panel>
         <Panel

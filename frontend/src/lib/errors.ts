@@ -95,6 +95,38 @@ export const reasonText: Record<string, string> = {
     "The winnowing evaluation reached its work limit. Release is unavailable.",
   WINNOWING_BACKFILL_REQUIRED:
     "The active registry has incomplete winnowing fingerprints. Release is unavailable.",
+  NORMALIZED_EXACT_PROTECTED_FILE:
+    "A normalized text view exactly matches registered protected bytes.",
+  NORMALIZED_BLOCK_THRESHOLD_MET:
+    "Fixed blocks in one normalized text view met the policy threshold.",
+  NORMALIZED_CDC_THRESHOLD_MET:
+    "Content-defined chunks in one normalized text view met the policy threshold.",
+  NORMALIZATION_LIMIT:
+    "Text normalization reached its processing or evidence limit. Release is unavailable.",
+  NORMALIZATION_INVALID_TEXT:
+    "The upload begins with a UTF-16 byte order mark and contains an invalid sequence. Release is unavailable.",
+  DECODED_EXACT_PROTECTED_FILE:
+    "The decoded upload exactly matches registered protected bytes.",
+  DECODED_BLOCK_THRESHOLD_MET:
+    "Fixed blocks in the decoded upload met the policy threshold.",
+  DECODED_CDC_THRESHOLD_MET:
+    "Content-defined chunks in the decoded upload met the policy threshold.",
+  DECODING_LIMIT:
+    "Whole-input decoding reached its processing or evidence limit. Release is unavailable.",
+  ZIP_EXACT_PROTECTED_FILE:
+    "One ZIP entry exactly matches registered protected bytes.",
+  ZIP_BLOCK_THRESHOLD_MET:
+    "Fixed blocks in one ZIP entry met the policy threshold.",
+  ZIP_CDC_THRESHOLD_MET:
+    "Content-defined chunks in one ZIP entry met the policy threshold.",
+  ZIP_LIMIT:
+    "ZIP inspection reached a size, expansion, or evidence limit. Release is unavailable.",
+  ZIP_INVALID:
+    "The ZIP structure, compressed data, or checksum could not be verified. Release is unavailable.",
+  ZIP_UNSUPPORTED:
+    "The ZIP uses an unsupported method or structure. Release is unavailable.",
+  ZIP_UNSAFE_ENTRY:
+    "The ZIP contains an unsafe or nested entry. Release is unavailable.",
   RESCAN_LIMIT_EXCEEDED:
     "The base64 content was larger than the decoder's bound, so the file could not be fully checked. It is blocked, never allowed.",
   NO_QUALIFYING_MATCH:

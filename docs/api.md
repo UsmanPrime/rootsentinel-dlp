@@ -343,13 +343,19 @@ audit event. A stale version or mismatched content returns 409. A
 fingerprint quota refusal returns 422. The backfill body is processed in
 memory.
 
-`POST /api/v1/policies` accepts `rs-policy-v5` and an optional
+`POST /api/v1/policies` accepts opt-in `rs-policy-v5` or `rs-policy-v6` and an optional
 `winnowing_threshold` of 128 through 2,097,152 bytes. Omitting the
-threshold retains the current v5 value or uses 2,048 bytes. A missing
+threshold retains the current value or uses 2,048 bytes. A missing
 profile on a current active version causes a 409
 `WINNOWING_BACKFILL_REQUIRED`. Asset version responses distinguish
 missing fingerprints from a completed profile that selected zero
 fingerprints.
+
+V6 adds a `transform` object on evidence for matched views, with ordered
+`steps` and `transformed_size`. ZIP evidence also carries the zero-based
+`member_index`. Its match intervals refer to that view. The manifest,
+receipt and release remain tied to the uploaded bytes. A recognized
+unsupported ZIP yields an indeterminate verdict and prevents release.
 
 Winnowing scan evidence uses `profile_id: "rs-winnowing-v1"` and adds
 `distinct_fingerprints` to its version matches. Coverage and intervals

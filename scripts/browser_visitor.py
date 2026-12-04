@@ -6,11 +6,17 @@ one clearly marked step that renders the cap page from a stubbed 429.
 """
 import json
 import os
+import sys
+from hashlib import sha256
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright, expect
 
 from browser_phase04_faults import inject
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from app.synthetic import protected_sample, source_sample
 
 CSP_HOOK = ("document.addEventListener('securitypolicyviolation', e => console.error('CSP violation: ' + e.violatedDirective + ' '"
             " + (e.blockedURI || 'inline')));")
@@ -37,14 +43,44 @@ def main():
         def ready():
             page.wait_for_load_state("networkidle")
 
-        def transfer(kind, expected):
+        def transfer(kind, expected, *, filename=None, data=None, size_text=None):
             page.goto(origin + "/transfers"); ready()
-            page.get_by_role("combobox", name="Synthetic input", exact=True).select_option(kind)
+            choice = page.get_by_role("combobox", name="Synthetic input", exact=True)
+            expect(choice.locator('option[value="teaching_renamed"]')).to_have_count(0)
+            choice.select_option(kind)
+            details = page.locator(".file-details")
+            if filename is not None:
+                expect(details).to_contain_text(filename)
+            if size_text is not None:
+                expect(details).to_contain_text(size_text)
+            if data is not None:
+                # Chromium may omit Blob bodies from network-event data. Observe the Blob handed
+                # to XHR and still send it over the real connection. Verify its digest at the server.
+                page.evaluate("""() => {
+                    const send = XMLHttpRequest.prototype.send;
+                    window.gatewayUpload = new Promise(resolve => {
+                        XMLHttpRequest.prototype.send = function (body) {
+                            if (body instanceof Blob) {
+                                XMLHttpRequest.prototype.send = send;
+                                resolve(body.arrayBuffer().then(bytes => Array.from(new Uint8Array(bytes))));
+                            }
+                            return send.call(this, body);
+                        };
+                    });
+                }""")
             with page.expect_response(lambda r: "/api/v1/transfers?" in r.url and r.request.method == "POST") as response:
                 page.get_by_role("button", name="Evaluate transfer", exact=True).click()
             value = response.value.json()
             assert response.value.status == 201 and value["state"] == expected, value
+            if filename is not None:
+                assert parse_qs(urlsplit(response.value.request.url).query)["filename"] == [filename]
+                assert value["filename"] == filename
+            if data is not None:
+                assert bytes(page.evaluate("() => window.gatewayUpload")) == data, f"{kind} sent different bytes"
+                assert value["file_size"] == len(data)
+                assert value["file_sha256"] == sha256(data).hexdigest()
             expect(page.locator(".verdict-banner")).to_be_visible(); ready()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             return value
 
         # 1. The entry is on the sign-in page; no credentials are typed anywhere in this journey.
@@ -91,7 +127,9 @@ def main():
 
         # 3. The real flow: a shifted copy of the synthetic source is blocked by the content-defined profile (rs-policy-v4 keeps the
         #    rs-policy-v2 rules), a benign file is allowed, and the synthetic canary, encoded in base64, is blocked. That is exactly the 3 submissions a session has.
-        blocked = transfer("source_shifted", "BLOCKED")
+        page.set_viewport_size({"width": 1280, "height": 720})
+        blocked = transfer("source_shifted", "BLOCKED", filename="quote-engine-shifted.py",
+                           data=b"!" + source_sample(), size_text="6.8 KiB")
         expect(banner).to_contain_text("2 of 3 submissions left")
         assert blocked["scan"]["decision"]["reason"] == "CDC_THRESHOLD_MET", blocked["scan"]["decision"]
         expect(page.get_by_role("button", name="Verified download", exact=True)).to_have_count(0)
@@ -108,7 +146,8 @@ def main():
         expect(page.get_by_role("button", name="Verified download", exact=True)).to_have_count(0)
         again = context.request.post(origin + f"/api/v1/transfers/{allowed['id']}/release",
                                      headers={"Origin": origin, "X-CSRF-Token": context.request.get(origin + "/api/v1/auth/me").json()["csrf_token"]})
-        assert again.status in {409, 429} and BENIGN not in again.body()
+        assert again.status == 409 and again.json()["error"]["code"] == "TRANSFER_NOT_ALLOWED"
+        assert BENIGN not in again.body()
         passed("benign file allowed, released once, never twice")
         # The third and last submission of this session: the synthetic canary sample (a public test token, never a real one),
         # encoded in base64. Rule set rs-policy-v4 decodes it and finds the token inside.
@@ -138,9 +177,42 @@ def main():
         expect(page.get_by_role("button", name="Explore as visitor", exact=True)).to_be_visible()
         passed("sign out")
 
-        # 6. A fresh sandbox, then an expired one: the friendly page, and a way back in.
+        # 6. The marker journey uses a fresh three-submission sandbox on mobile.
+        page.set_viewport_size({"width": 375, "height": 812})
         page.get_by_role("button", name="Explore as visitor", exact=True).click()
         expect(banner).to_be_visible(); ready()
+        expect(banner).to_contain_text("3 of 3 submissions left")
+        assert context.request.get(origin + f"/api/v1/transfers/{allowed['id']}").status == 404
+        assert context.request.get(origin + "/api/v1/transfers").json()["items"] == []
+        assert context.request.get(origin + "/api/v1/audit/events").status == 403
+        auth = context.request.get(origin + "/api/v1/auth/me").json()
+        marker = protected_sample()
+        for kind, filename, remaining in (
+            ("protected", "protected-marker.txt", 2),
+            ("renamed", "renamed-marker-copy.txt", 1),
+        ):
+            match = transfer(kind, "BLOCKED", filename=filename, data=marker, size_text="2.5 KiB")
+            expect(banner).to_contain_text(f"{remaining} of 3 submissions left")
+            assert match["scan"]["decision"]["reason"] == "EXACT_PROTECTED_FILE"
+            assert not match["release_eligible"]
+            expect(page.get_by_role("button", name="Verified download", exact=True)).to_have_count(0)
+            denied = context.request.post(origin + f"/api/v1/transfers/{match['id']}/release",
+                                          headers={"Origin": origin, "X-CSRF-Token": auth["csrf_token"]})
+            assert denied.status == 409 and denied.json()["error"]["code"] == "TRANSFER_NOT_ALLOWED"
+            assert marker not in denied.body() and marker not in page.locator("body").inner_text().encode()
+        passed("exact and renamed marker bytes block on mobile and neither transfer can release")
+        source = source_sample()
+        boundary = source.index(b"\n\n") + 1
+        inserted = transfer("source_inserted", "BLOCKED", filename="quote-engine-inserted.py",
+                            data=source[:boundary] + b"# inserted line\n" + source[boundary:], size_text="6.8 KiB")
+        assert inserted["scan"]["decision"]["reason"] == "CDC_THRESHOLD_MET"
+        expect(banner).to_contain_text("0 of 3 submissions left")
+        events = context.request.get(origin + "/api/v1/visitor/audit/events").json()["events"]
+        assert {item["event"]["actor_id"] for item in events} == {auth["user"]["id"]}
+        passed("inserted source blocks and the fresh sandbox has only its own transfers and audit events")
+
+        # 7. An expired sandbox shows the friendly page and a way back in.
+        page.set_viewport_size({"width": 1280, "height": 900})
         page.goto(origin + "/transfers"); ready()
         inject(state, "expire-session")
         page.get_by_role("button", name="Refresh transfer history").click()
@@ -150,7 +222,7 @@ def main():
         expect(banner).to_be_visible(); ready()
         passed("expired visitor session shows the friendly page and a new session starts")
 
-        # 7. The cap page, rendered from a stubbed 429 (the server side of every cap is covered by the backend tests).
+        # 8. The cap page, rendered from a stubbed 429 (the server side of every cap is covered by the backend tests).
         page.get_by_role("button", name="Sign out").click()
         page.route("**/api/v1/auth/visitor", lambda route: route.fulfill(
             status=429, content_type="application/json",

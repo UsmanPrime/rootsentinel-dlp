@@ -159,8 +159,9 @@ class Gateway:
             details = dict(scan_id=scan.id, policy_id=scan.policy_id, registry_revision=scan.detection.registry_revision,
                 digest=t.file_sha256, size=t.file_size, state=target,
                 expires=t.expires_at.isoformat(timespec="microseconds").replace("+00:00", "Z"))
-            if scan.decision.reason == "CANARY_TOKEN_MATCHED":
-                # The chained event records that a canary fired (the ids are in the stored scan evidence).
+            if scan.decision.reason == "CANARY_TOKEN_MATCHED" or scan.decision.reason.startswith(
+                    ("NORMALIZED_", "NORMALIZATION_", "DECODED_", "DECODING_", "ZIP_")):
+                # The chained event records the decision reason. Match identifiers stay in the scan evidence.
                 details["reason"] = scan.decision.reason
             self.audit.append(s, "DECISION_" + target if target != "ERROR" else "TRANSFER_ERROR", actor.id, t.id, **details)
             if target == "BLOCKED":

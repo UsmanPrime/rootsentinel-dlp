@@ -113,12 +113,12 @@ def main():
             large = raw("/assets?label=Large-synthetic-tree", large_data).json()
             visit(f"/integrity?asset={large['asset_id']}&version={large['id']}"); assert page.locator("g.tree-node").count() <= 31
             expect(page.get_by_role("button", name="Select chunk 15", exact=True)).to_be_visible(); passed("1025-leaf tree renders bounded proof path")
-            blocked = transfer("renamed", "BLOCKED"); assert blocked["scan"]["decision"]["reason"] == "EXACT_PROTECTED_FILE"
+            blocked = transfer("teaching_renamed", "BLOCKED"); assert blocked["scan"]["decision"]["reason"] == "EXACT_PROTECTED_FILE"
             expect(page.get_by_role("button", name="Verified download", exact=True)).to_have_count(0)
             denied = context.request.post(origin + f"/api/v1/transfers/{blocked['id']}/release", headers={"Origin": origin, "X-CSRF-Token": csrf()})
             assert denied.status == 409 and b"synthetic" not in denied.body().lower()
             screenshot("blocked-transfer-desktop"); axe("blocked transfer"); passed("renamed BLOCK and forged release denial with no payload")
-            partial = transfer("partial", "BLOCKED"); assert partial["scan"]["decision"]["reason"] == "BLOCK_THRESHOLD_MET"; passed("real partial-block match")
+            partial = transfer("teaching_partial", "BLOCKED"); assert partial["scan"]["decision"]["reason"] == "BLOCK_THRESHOLD_MET"; passed("real partial-block match")
             if final_capture:
                 screenshot("partial-match-1440")
                 page.set_viewport_size({"width": 375, "height": 1000})

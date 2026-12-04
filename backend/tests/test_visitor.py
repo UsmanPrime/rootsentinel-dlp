@@ -3,8 +3,10 @@
 Every refusal here is also checked for the rule that matters most: a rejected visitor request writes nothing to
 the audit chain.
 """
+from base64 import encodebytes
 from dataclasses import replace
 from datetime import timedelta
+from hashlib import sha256
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -19,7 +21,8 @@ import app.api as api_module
 import app.visitors as visitors_module
 from app.api import create_app
 from app.audit import check_event, verify_records
-from app.bootstrap import activate_rule_set, mark_synthetic, seed_assets
+from app.bootstrap import activate_base64_rule_set, activate_canary_rule_set, activate_rule_set, mark_synthetic, seed_assets, seed_synthetic_canary
+from app.canaries import synthetic_decoy
 from app.config import VISITOR_ABSOLUTE_SECONDS, VISITOR_IDLE_SECONDS, VISITOR_SEEN_THROTTLE_SECONDS
 from app.db import now
 from app.gateway_models import AuditEvent, AuditHead
@@ -452,6 +455,35 @@ def test_a_visitor_matches_the_synthetic_set_only(env, credentials):
     assert seen["state"] == "ALLOWED"                                              # the visitor's scan never touches it
     assert seen["scan"]["detection"]["matches"] == []
     assert submit(visitor, protected_sample()).json()["state"] == "BLOCKED"       # the synthetic seed still matches
+
+
+def test_demo_marker_variants_and_encoded_inputs_use_the_active_policy(env):
+    marker = protected_sample()
+    assert len(marker) == 2560
+    assert sha256(marker).hexdigest() == "514e87ddc847ecd1ca779d0ccbb2e7cd85cafe0aaa1d59d7e0a8101b9d8bfb64"
+    seed_synthetic_canary(env.db, env.audit)
+    assert activate_canary_rule_set(env.db, env.audit)
+    assert activate_base64_rule_set(env.db, env.audit)
+
+    for cases in (
+        (
+            (marker[:2048], "BLOCKED", "BLOCK_THRESHOLD_MET"),
+            (b"!" + marker[1:], "BLOCKED", "BLOCK_THRESHOLD_MET"),
+            (b"!" + marker, "ALLOWED", "NO_QUALIFYING_MATCH"),
+        ),
+        (
+            (encodebytes(source_sample()), "BLOCKED", "EXACT_PROTECTED_FILE"),
+            (synthetic_decoy(), "BLOCKED", "CANARY_TOKEN_MATCHED"),
+        ),
+    ):
+        visitor = env.visitor()
+        for data, state, reason in cases:
+            response = submit(visitor, data)
+            assert response.status_code == 201
+            transfer = response.json()
+            assert transfer["state"] == state
+            assert transfer["scan"]["decision"]["reason"] == reason
+            assert transfer["release_eligible"] is (state == "ALLOWED")
 
 
 def test_per_session_caps_upload_size_and_no_audit_for_refusals(start):

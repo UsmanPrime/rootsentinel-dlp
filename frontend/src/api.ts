@@ -133,3 +133,21 @@ export function fixture(name: string): Uint8Array<ArrayBuffer> {
   if (!(name in fixtures)) throw new Error("UNKNOWN_FIXTURE");
   return encoder.encode(fixtures[name]);
 }
+
+/** Gateway examples based on the registered demo seed, separate from the eight-block teaching fixture. */
+export function gatewayFixture(name: string): Uint8Array<ArrayBuffer> {
+  const marker = "SYNTHETIC-PROTECTED-".repeat(128);
+  const samples: Record<string, string> = {
+    protected: marker,
+    renamed: marker,
+    partial: marker.slice(0, 2048),
+    modified: "!" + marker.slice(1),
+    shifted: "!" + marker,
+  };
+  if (Object.hasOwn(samples, name)) {
+    return new TextEncoder().encode(samples[name]);
+  }
+  if (name === "teaching_renamed") return fixture("renamed");
+  if (name === "teaching_partial") return fixture("partial");
+  return fixture(name);
+}

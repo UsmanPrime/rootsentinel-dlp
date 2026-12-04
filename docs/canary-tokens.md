@@ -54,18 +54,19 @@ registered on the hosted demo as the synthetic canary, so a visitor can watch th
 
 ## Limitations
 
-These are properties of the method, not defects to be fixed by a setting.
+The rule searches for whole active tokens in the original bytes and the views
+supported by the selected policy.
 
 | Evasion | Why it is not caught |
 |---|---|
-| Text in UTF-16 or another encoding | The detector searches for the ASCII bytes of the token |
-| Compressed or archived content (zip, gzip and the like), and encodings other than base64 | The token is not present as plain bytes |
+| Text and other encodings | V6 checks supported BOM-marked UTF-16 and canonical whole-input hex or Base32. Other encodings remain outside coverage |
+| Compressed or archived content | V6 checks bounded stored or deflated ZIP entries. Unsupported archives can refuse release without a canary detection |
 | Base64 | Found under rule set `rs-policy-v4`, which decodes it to two levels (see [detection](detection-spec.md#base64-decode-layer-rs-policy-v4)). Not found under `rs-policy-v3` |
 | A token that was retyped or altered | One changed character is a different token, and a different token has a different hash |
 | Screenshots, photographs or scanned pages | There is no text extraction. OCR is not part of the product |
 | A token seen once | A canary is a tripwire. Once the token is known to someone who should not know it, that person can leave it out of a copy. Revoke and replace |
 | A token split by the sender into pieces that are joined later | Only whole tokens are found |
-| A policy that is not `rs-policy-v3` or `rs-policy-v4` | The check runs only under those rule sets. An administrator can still choose an older one in a new, audited policy version |
+| A policy earlier than `rs-policy-v3` | The check begins in v3. Later rules keep it and extend supported views |
 
 A canary match says that the token was present in submitted content. It does not say who put it there or why.
 
