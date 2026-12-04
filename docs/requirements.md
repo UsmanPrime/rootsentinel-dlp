@@ -47,14 +47,14 @@ The team still needs to verify the reservation and enter the repository and host
 | C13 | O P21 to P22 | End-to-end responsive full stack | React workspace ([frontend](frontend.md)), deployed at https://rootsentinel-dlp.onrender.com |
 | C14 | O P23 | Onboarding/tooltips | Guided synthetic walkthrough at `/guide` and a skippable first-run tour ([frontend](frontend.md)) |
 | C15 | O P24 | API, secure sessions, persistence | REST API ([api](api.md), [OpenAPI](openapi.json)), server sessions ([authentication](authentication.md)), SQLite and PostgreSQL persistence ([database](database.md)) |
-| C16 | O P26 | GitHub source and README | Frozen release `63800af21406e1fc05f053d04a26dd87b8635ecd`; [final CI run 46238036583](https://github.com/UsmanPrime/rootsentinel-dlp/actions/runs/46238036583) passed all nine jobs. Owner publication is pending. |
+| C16 | O P26 | GitHub source and README | The original release `63800af` passed [all nine CI jobs](https://github.com/UsmanPrime/rootsentinel-dlp/actions/runs/46238036583). [PR #20](https://github.com/UsmanPrime/rootsentinel-dlp/pull/20) published the academic report to main. The v6 milestone awaits integration CI. |
 | C17 | O P27 | Free public hosting | [Hosted application](https://rootsentinel-dlp.onrender.com/) on Render with Neon PostgreSQL. See the [deployment verification](../README.md#testing) and [deployment guide](deployment.md). |
 | C18 | O P28 | REST and WebSocket integration | Versioned [REST API](api.md) and [authenticated WebSocket feed](api.md#live-feed). |
 | C19 | O P30 | Attack surface mapping | [Threat model](threat-model.md) tables per boundary |
 | C20 | O P31 | Empirical attacks and mitigations | Tested: proof corruption, forged and replayed release, CSRF, Origin and Host, session handling, rate limits, client IP spoofing, audit tampering ([testing](testing.md), [quality review](evidence/quality-review.md)) |
-| C21 | O P32 | Security and usability evaluation | [Empirical detection and latency evaluation](security-evaluation.md), [hosted measurements](evidence/phase-06a.md), and automated accessibility checks in the [quality review](evidence/quality-review.md). The evaluation included no user usability study. |
+| C21 | O P32 | Security and usability evaluation | [Original benchmark, independent v6 pilot and local resource measurement](security-evaluation.md), [historical hosted measurements](evidence/phase-06a.md), and automated accessibility checks in the [quality review](evidence/quality-review.md). The evaluation included no user usability study. |
 | C22 | O P34 | Sheet submission; no GCR | Team action; pending |
-| C23 | O P35 | Technical PDF | [Completed technical report](academic/RootSentinel_DLP_Technical_Report.pdf), for publication alongside deployable source. |
+| C23 | O P35 | Technical PDF | [Published technical report](academic/RootSentinel_DLP_Technical_Report.pdf) records the original release and benchmark. |
 | C24 | O P36 | Presentation and delivery | The academic package includes the 43-slide deck and rehearsal guide. The classroom presentation remains pending. |
 | C25 | O P37 | Deployed live demonstration | The hosted application and demonstration materials are ready. The live classroom demonstration with real inputs remains pending. |
 | C26 | O P38 | Q&A and peer interrogation | The viva materials include adaptable technical questions. Participate in Q&A and ask the next presenting group targeted questions in class. |
@@ -65,6 +65,14 @@ The fixed-block SHA-256 and Merkle core, asset registry, versioned policies, gat
 The release also includes FastCDC, canaries, bounded base64 inspection, opt-in Winnowing under policy v5, transfer
 receipts, audit transparency and a synthetic visitor sandbox. See the [product overview](../README.md#features) and
 [threat model](threat-model.md). The Python staging agent controls delivery through its outbound directory.
+
+The v6 milestone aligns gateway demonstration uploads with their registered
+synthetic seeds and adds opt-in UTF-16 and CRLF normalization, strict whole-input
+hex and Base32 inspection, and bounded single-level ZIP inspection. These checks
+retain the original upload and the same release authorization. The offline
+pilot measures 18/18 protected detections compared with 8/18 under v4 and v5,
+with zero false positives among six benign controls. The live policy remains
+unchanged. See the [v6 policy](policy-spec.md#rs-policy-v6).
 
 ## Classroom and submission actions
 

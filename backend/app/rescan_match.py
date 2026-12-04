@@ -117,14 +117,14 @@ class Rows:
     canary: dict         # token hash -> canary id
 
 
-def _fetch(s, column, keys, build):
+def _fetch(s, column, keys, build, row_limit):
     """Run ``build(predicate)`` for the keys. On PostgreSQL the keys are one array parameter, so the number of
     round trips does not depend on the number of keys. SQLite limits the bound variables of a statement, so
     there the keys go in batches of SQLITE_BINDS."""
     keys = sorted(keys)
     if not keys:
         return []
-    remaining = BATCH_ROW_LIMIT + 1
+    remaining = row_limit + 1
     if s.get_bind().dialect.name == "postgresql":
         predicate = column == any_(bindparam("keys", keys, type_=ARRAY(String(64))))
         rows = s.execute(build(predicate).limit(remaining)).all()
@@ -134,12 +134,14 @@ def _fetch(s, column, keys, build):
             rows.extend(s.execute(build(column.in_(keys[start:start + SQLITE_BINDS])).limit(remaining - len(rows))).all())
             if len(rows) >= remaining:
                 break
-    if len(rows) > BATCH_ROW_LIMIT:
+    if len(rows) > row_limit:
         raise Indeterminate("EVIDENCE_LIMIT")
     return rows
 
 
-def fetch_rows(s, layers: list[LayerKeys]) -> Rows:
+def fetch_rows(s, layers: list[LayerKeys], *, row_limit=None) -> Rows:
+    if row_limit is None:
+        row_limit = BATCH_ROW_LIMIT
     exact_keys = {k.sha256 for k in layers if k.sha256}
     fixed_keys = {c[2] for k in layers for c in k.fixed}
     cdc_keys = {c[2] for k in layers for c in k.cdc}
@@ -149,23 +151,23 @@ def fetch_rows(s, layers: list[LayerKeys]) -> Rows:
     exact: dict = defaultdict(list)
     for version_id, asset_id, size, digest in _fetch(s, AssetVersion.file_sha256, exact_keys, lambda p: select(
             AssetVersion.id, AssetVersion.asset_id, AssetVersion.file_size, AssetVersion.file_sha256).join(Asset)
-            .where(*fixed_scope, p).order_by(AssetVersion.id)):
+            .where(*fixed_scope, p).order_by(AssetVersion.id), row_limit):
         exact[digest].append((version_id, asset_id, size))
     fixed: dict = defaultdict(list)
     for version_id, index, length, digest, asset_id in _fetch(s, AssetChunk.sha256, fixed_keys, lambda p: select(
             AssetChunk.version_id, AssetChunk.index, AssetChunk.length, AssetChunk.sha256, AssetVersion.asset_id)
-            .join(AssetVersion).join(Asset).where(*fixed_scope, p).order_by(AssetChunk.version_id, AssetChunk.index)):
+            .join(AssetVersion).join(Asset).where(*fixed_scope, p).order_by(AssetChunk.version_id, AssetChunk.index), row_limit):
         fixed[digest].append((version_id, index, length, asset_id))
     content: dict = defaultdict(list)
     for version_id, asset_id, digest, length in _fetch(s, AssetCdcChunk.sha256, cdc_keys, lambda p: select(
             AssetCdcChunk.version_id, AssetVersion.asset_id, AssetCdcChunk.sha256, AssetCdcChunk.length)
             .select_from(AssetCdcChunk).join(AssetVersion, AssetCdcChunk.version_id == AssetVersion.id)
             .join(Asset, AssetVersion.asset_id == Asset.id).where(*live, p).distinct()
-            .order_by(AssetCdcChunk.version_id, AssetCdcChunk.sha256)):
+            .order_by(AssetCdcChunk.version_id, AssetCdcChunk.sha256), row_limit):
         content[digest].append((version_id, asset_id, length))
     scope = (CanaryToken.synthetic.is_(True),) if s.info.get("synthetic_only") else ()
     canary = {digest: canary_id for canary_id, digest in _fetch(s, CanaryToken.token_hash, canary_keys, lambda p: select(
-        CanaryToken.id, CanaryToken.token_hash).where(CanaryToken.revoked_at.is_(None), *scope, p))}
+        CanaryToken.id, CanaryToken.token_hash).where(CanaryToken.revoked_at.is_(None), *scope, p), row_limit)}
     return Rows(exact, fixed, content, canary)
 
 

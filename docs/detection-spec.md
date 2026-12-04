@@ -315,12 +315,13 @@ audit event, a response or a table.
 
 ### Limits of the decode layer
 
-These are properties of the method. They are asserted by tests where a test can show them.
+These are limits of the Base64 layer. Opt-in v6 adds separate inspections
+described in [bounded transformed views](#bounded-transformed-views-rs-policy-v6).
 
 | Evasion | Why it is not caught |
 |---|---|
-| Hex, base32, uuencode, quoted-printable, UTF-16 and other encodings | Only base64 is decoded |
-| Compressed or archived content (zlib, gzip, ZIP) and encrypted content | The decoded bytes are not text of the protected file |
+| Hex, Base32, uuencode, quoted-printable, UTF-16 and other encodings | Outside Base64 decoding |
+| Compressed, archived or encrypted content | The Base64 layer does not unpack decoded bytes |
 | Base64 split with junk characters inside, or across separate fields or files | A run ends at the first foreign byte, and a piece shorter than 32 characters is not decoded. The combination per depth only helps for pieces that are each a run |
 | Escapes other than the ones listed above (`\u0041`, `\\`, `\t`, an escape of a letter) | They end a run and are not interpreted |
 | A glue prefix of four or more characters on a padded run | The padding fixes the end of the run, not its start, so garbage bytes stay in front of the decoded file. An exact match fails; the content-defined chunks resynchronise after the garbage when the file is large enough for them to cut (a test pins the garbage prefix) |
@@ -510,9 +511,9 @@ What the content-defined profile does not do:
   a few chunks can lose most of its match to one edit in the middle. When the unchanged part before the
   edit is at least one aligned block, the fixed profile still finds it; the two profiles are evaluated
   together for this reason.
-* **Re-encoding is still open, except base64.** A copy with other line endings, another character encoding or
-  compression has other bytes and therefore other chunks. Closing this needs normalisation and a winnowing
-  fingerprint, which is a later profile. Base64 is decoded under `rs-policy-v4`, with the limits listed above.
+* **Raw re-encoding changes evidence.** Fixed and content-defined profiles use original bytes. These
+  historical misses are pinned for v1 and v2. Later rules can inspect supported Base64 and, under v6,
+  the bounded views below.
 * **Old versions.** A version without content-defined rows is not found by this profile.
 
 These misses are asserted expected behavior, not failed tests. They are not
@@ -556,3 +557,32 @@ winnowing input at 6 MiB across the upload and distinct decoded buffers that
 contain at least one gram. Lookup keys, stored destination spans, returned
 candidate rows, retained decoded occurrences and evidence expansion are
 bounded. An evaluation that exhausts a bound cannot authorize release.
+## Bounded transformed views (rs-policy-v6)
+
+V6 keeps the v5 decision if it blocks or is indeterminate. On ALLOW it checks
+strict BOM-marked UTF-16 LE or BE and CRLF folding in valid UTF-8. UTF-16 may
+yield a decoded view and a second view with its line endings folded. Hex and
+standard uppercase Base32 must occupy the entire upload and decode to at least
+24 bytes. Hex accepts a single letter case. Base32 requires canonical padding
+and zero unused bits. Complete groups need no padding. Dual canonical
+interpretations and malformed encoding lookalikes add no decoded view.
+
+After those rules allow the submission, v6 checks recognized single-disk ZIPs
+with stored or deflated entries. Directory and header validation precedes
+streamed decompression. Each entry is bounded to 256 KiB and a 32:1 expansion
+ratio. The archive, directory, entry count and total output are capped at
+1 MiB, 64 KiB, 16 entries and 1 MiB respectively. The server checks lengths
+and CRC. Unsafe paths, symlinks, encryption, recognized nesting, unsupported
+compression or structure, and exhaustion prevent release.
+
+The fixed, FastCDC and canary matchers evaluate each view independently.
+The v6 paths share byte, lookup and evidence budgets. A decoded value or ZIP
+entry does not start a new transform. Evidence reports the transformations
+and view offsets, while the original upload keeps its SHA-256, Merkle root
+and release eligibility. See the [decision precedence and limits](policy-spec.md#rs-policy-v6).
+
+The [independent pilot](security-evaluation.md#independent-v6-pilot) records
+18 detections from 18 protected cases under v6, compared with 8 under v4 or v5,
+and zero false positives among six benign controls. The
+[local resource measurement](security-evaluation.md#local-resource-measurement)
+records limited concurrent performance separately.

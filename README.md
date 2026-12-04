@@ -103,6 +103,14 @@ allowed files without the agent.
   adds raw-byte Winnowing. Winnowing selects fingerprints over rolling windows to detect excerpts that fixed blocks or
   FastCDC can miss. Administrators must explicitly activate v5 after backfilling incomplete current asset versions. The
   gateway applies the configured policy, and each verdict records the rule set used. See the [policy spec](docs/policy-spec.md).
+* **Opt-in v6 inspection.** V6 preserves earlier decisions and adds bounded inspection of BOM-marked UTF-16 LE/BE,
+  CRLF text, canonical whole-input hexadecimal and Base32, and single-level stored or deflated ZIP entries. Each view
+  must qualify independently. Fingerprints, receipts and release remain bound to the original upload. V6 requires
+  explicit administrator activation and the v5 registry readiness checks. The milestone leaves the hosted policy unchanged.
+  See the [v6 policy](docs/policy-spec.md#rs-policy-v6).
+* **Gateway demonstration fixtures.** The exact and renamed marker choices upload the registered 2,560-byte synthetic
+  seed. The source choices use the separate source seed. The Guide, Assets and Integrity Explorer still use the
+  eight-block teaching fixture where required. See the [demo runbook](docs/demo-runbook.md).
 * **Canary tokens.** An administrator creates a honeytoken and plants its decoy document. Under rule set `rs-policy-v3` any
   scan whose content contains an active token is blocked with the reason `CANARY_TOKEN_MATCHED`, whatever the thresholds,
   and no role can bypass it. Only a hash of the token is stored, and the token is shown once. See
@@ -231,6 +239,8 @@ passed all nine jobs for release `63800af21406e1fc05f053d04a26dd87b8635ecd`.
 | CI browser and container | Real-browser acceptance and fault handling, and Docker runtime smoke checks passed. |
 | Local verification | The commands above run suites locally. [Verification evidence](docs/evidence/README.md) records separate local acceptance and scanner results. |
 | Live production | On 29 November 2026, the public health endpoint returned HTTP 200, reported the frozen commit and confirmed visitor mode was enabled. The active production policy was not verified. |
+| Most recent recorded hosted check | On 4 December 2026, public health reported commit `9cb8b22`, visitor mode enabled, a 1 MiB general upload limit and a 64 KiB visitor upload limit. Active policy verification required an authorized operator. |
+| Local v6 milestone | Focused SQLite and PostgreSQL tests, frontend checks, browser acceptance and audited rollback passed locally. The milestone still requires full integration CI. |
 
 The workflow runs the following checks.
 
@@ -256,19 +266,30 @@ including 70 protected-content or canary cases and nine benign controls. See the
 for detection rates, latency, exclusions and denominators. The related synthetic samples and limited benign controls
 bound how far the results generalize.
 
+A separate [24-case offline pilot](docs/security-evaluation.md#independent-v6-pilot) used two independently authored
+synthetic assets. On the same fixed cases, v4 and v5 each blocked 8 of 18 protected inputs. V6 blocked 18 of 18
+and produced zero false positives among six benign controls. The original benchmark remains available in the
+Evaluation page.
+
+A local v6 gateway run with PostgreSQL and a container capped at 0.15 CPU and 512 MiB processed a 918,198-byte ZIP
+in 6.78 s. Two simultaneous uploads took 13.10 s and 14.99 s, with 248.2 MiB peak container memory. The concurrent
+result leaves negligible headroom against the previous 15-second target. Hosted performance readiness remains
+unverified. See [resource measurements](docs/security-evaluation.md#local-resource-measurement).
+
 ## Limitations
 
 * **Only the gateway and the staging folder are covered.** USB drives, email, the clipboard, cloud sync and other applications
   are not monitored. A file copied anywhere other than the staging folder is not seen.
-* **Byte-level detection has format limits.** CRLF and UTF-16 conversion, compression and other transforms can remove
-  matching byte sequences. Policies v4 and v5 can decode supported base64 up to two levels within the
-  [decoder limits](docs/detection-spec.md#limits-of-the-decode-layer).
+* **Byte-level detection has format limits.** V4 and later inspect supported Base64 up to two levels. V6 adds
+  limited text and ZIP views. BOM-less UTF-16, wrapped hex and Base32, unsupported compression, and transformations
+  inside v6 views remain outside coverage. Recognized unsupported ZIPs fail closed. See the
+  [detection specification](docs/detection-spec.md#bounded-transformed-views-rs-policy-v6).
 * **Shifted and edited copies may be missed.** Fixed blocks depend on alignment. FastCDC depends on cut points.
   Winnowing uses unnormalized bytes and requires sufficient coverage and distinct fingerprints. Backfill requires the
   original bytes because the protected registry retains fingerprints.
-* **Canary tokens find exact token bytes and can be detected through supported base64.** Content in UTF-16 or another encoding, compressed or archived content, a
-  token that was retyped with a mistake, and text in a screenshot are not found, and a token that was seen once should be
-  revoked. See the limitations in [canary tokens](docs/canary-tokens.md#limitations).
+* **Canaries require the exact token.** The active policy determines which decoded views are searched. Retyped or split
+  tokens, screenshots and unsupported formats remain outside coverage. Revoke a token after exposure.
+  See [canary limits](docs/canary-tokens.md#limitations).
 * **Content defined scanning costs CPU.** The chunker is pure Python: about 1.7 seconds for a 1 MiB upload on 0.15 CPU, against
   0.4 seconds or less for inputs up to 64 KiB. Under `rs-policy-v4` the decode layer adds about 0.4 to 4 seconds for 1 MiB of
   base64 at that size, and a 1 MiB file built to produce the most decoded segments (base64 alphabet noise in 32 character runs) is

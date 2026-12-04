@@ -22,12 +22,15 @@ const RULE_SET_V2 = "rs-policy-v2";
 const RULE_SET_V3 = "rs-policy-v3";
 const RULE_SET_V4 = "rs-policy-v4";
 const RULE_SET_V5 = "rs-policy-v5";
+const RULE_SET_V6 = "rs-policy-v6";
+const usesWinnowing = (ruleSet: string | null | undefined) =>
+  ruleSet === RULE_SET_V5 || ruleSet === RULE_SET_V6;
 /** Rule sets that evaluate content-defined chunks and so carry a content-defined threshold. */
 const usesContentChunks = (ruleSet: string | null | undefined) =>
   ruleSet === RULE_SET_V2 ||
   ruleSet === RULE_SET_V3 ||
   ruleSet === RULE_SET_V4 ||
-  ruleSet === RULE_SET_V5;
+  usesWinnowing(ruleSet);
 /** The server's default (policy.DEFAULT_CDC_THRESHOLD), offered when a policy first moves to rs-policy-v2. */
 const DEFAULT_CDC_THRESHOLD = 2048;
 const DEFAULT_WINNOWING_THRESHOLD = 2048;
@@ -60,7 +63,7 @@ export default function Policies() {
     const cdcThreshold = Number(values.get("cdc_threshold"));
     const winnowingThreshold = Number(values.get("winnowing_threshold"));
     if (
-      ruleSet === RULE_SET_V5 &&
+      usesWinnowing(ruleSet) &&
       (!Number.isInteger(winnowingThreshold) ||
         winnowingThreshold < 128 ||
         winnowingThreshold > 2097152)
@@ -94,7 +97,7 @@ export default function Policies() {
             ...(usesContentChunks(ruleSet)
               ? { cdc_threshold: cdcThreshold }
               : {}),
-            ...(ruleSet === RULE_SET_V5
+            ...(usesWinnowing(ruleSet)
               ? { winnowing_threshold: winnowingThreshold }
               : {}),
           }),
@@ -175,15 +178,17 @@ export default function Policies() {
                 <span className="field-caption">RULE SET</span>
                 <strong>{active.data.rule_set ?? RULE_SET_V1}</strong>
                 <p>
-                  {active.data.rule_set === RULE_SET_V5
-                    ? "Evaluates winnowing in the upload and decoded base64 content alongside the existing detection profiles."
-                    : active.data.rule_set === RULE_SET_V4
-                      ? "Everything in rs-policy-v3, also applied to content found inside base64 (up to two levels). Each decoded segment and each depth is judged on its own; nothing is added up across depths or with the file itself."
-                      : active.data.rule_set === RULE_SET_V3
-                        ? "Fixed blocks, content-defined chunks and canary tokens. A registered canary always blocks, whatever the thresholds."
-                        : active.data.rule_set === RULE_SET_V2
-                          ? "Evaluates fixed blocks and content-defined chunks."
-                          : "Evaluates fixed blocks only. Shifted copies are missed."}
+                  {active.data.rule_set === RULE_SET_V6
+                    ? "Adds bounded UTF-16, CRLF, hexadecimal, Base32 and ZIP inspection after a v5 ALLOW."
+                    : active.data.rule_set === RULE_SET_V5
+                      ? "Evaluates winnowing in the upload and decoded base64 content alongside the existing detection profiles."
+                      : active.data.rule_set === RULE_SET_V4
+                        ? "Everything in rs-policy-v3, also applied to content found inside base64 (up to two levels). Each decoded segment and each depth is judged on its own; nothing is added up across depths or with the file itself."
+                        : active.data.rule_set === RULE_SET_V3
+                          ? "Fixed blocks, content-defined chunks and canary tokens. A registered canary always blocks, whatever the thresholds."
+                          : active.data.rule_set === RULE_SET_V2
+                            ? "Evaluates fixed blocks and content-defined chunks."
+                            : "Evaluates fixed blocks only. Shifted copies are missed."}
                 </p>
               </div>
               <div>
@@ -197,7 +202,7 @@ export default function Policies() {
                   Bytes in shared content-defined chunks, per asset version.
                 </p>
               </div>
-              {active.data.rule_set === RULE_SET_V5 && (
+              {usesWinnowing(active.data.rule_set) && (
                 <div>
                   <span className="field-caption">WINNOWING THRESHOLD</span>
                   <strong>
@@ -243,11 +248,18 @@ export default function Policies() {
                 the server applies the content-defined threshold per asset. Rule
                 set rs-policy-v1 skips this step.
               </li>
-              {active.data.rule_set === RULE_SET_V5 && (
+              {usesWinnowing(active.data.rule_set) && (
                 <li>
                   <strong>Qualifying winnowing coverage → BLOCK.</strong> When
                   enabled, a protected version must meet the covered-byte
                   threshold and share at least four distinct fingerprints.
+                </li>
+              )}
+              {active.data.rule_set === RULE_SET_V6 && (
+                <li>
+                  <strong>Transformed content inspection.</strong> After a v5
+                  ALLOW, the server checks each view on its own with exact,
+                  fixed-block, content-defined and canary rules.
                 </li>
               )}
               <li>
@@ -369,6 +381,9 @@ export default function Policies() {
                   <option value={RULE_SET_V5}>
                     rs-policy-v5 · adds winnowing coverage
                   </option>
+                  <option value={RULE_SET_V6}>
+                    rs-policy-v6 · adds text, decoding and ZIP inspection
+                  </option>
                 </select>
               </label>
               {usesContentChunks(ruleSet ?? active.data.rule_set) && (
@@ -392,7 +407,7 @@ export default function Policies() {
                   />
                 </label>
               )}
-              {(ruleSet ?? active.data.rule_set) === RULE_SET_V5 && (
+              {usesWinnowing(ruleSet ?? active.data.rule_set) && (
                 <label>
                   Minimum bytes covered by winnowing fingerprints
                   <input

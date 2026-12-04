@@ -21,6 +21,8 @@ for, so an earlier policy is always judged by its own rules.
 | `rs-policy-v2` | `rs-fixed-sha256-v1` and `rs-cdc-gear-v1` | `threshold`, `block_enabled`, `cdc_threshold` |
 | `rs-policy-v3` | `rs-fixed-sha256-v1`, `rs-cdc-gear-v1` and the canary check `rs-canary-v1` | `threshold`, `block_enabled`, `cdc_threshold` |
 | `rs-policy-v4` | The same as v3, also on every base64 decoded segment of the upload | `threshold`, `block_enabled`, `cdc_threshold` |
+| `rs-policy-v5` | v4 plus Winnowing on the upload and decoded Base64 | v4 parameters and `winnowing_threshold` |
+| `rs-policy-v6` | v5 plus bounded text normalization, whole-input decoding and ZIP inspection | Same as v5 |
 
 `rs-policy-v1` is the evaluation described below as it always was. Its behaviour, its tests and the
 cost of a scan under it are unchanged: the content-defined profile is not computed and its table is not
@@ -238,3 +240,59 @@ estimate excludes other tables, WAL and backups. Check actual
 `pg_total_relation_size` and available Neon storage before increasing the
 quota. A quota refusal rolls back the registry mutation. Retirement
 does not reclaim immutable fingerprint rows.
+
+## rs-policy-v6
+
+An administrator opts in by creating a new policy version. The v5 registry
+readiness requirements apply. V6 retains v5's verdict whenever v5 blocks or
+is indeterminate. After a v5 ALLOW, it checks the original upload for text
+normalization. It decodes a UTF-16 LE or BE byte order mark using strict
+Unicode decoding. It also converts CRLF pairs to LF in valid UTF-8, including
+the UTF-8 output of BOM-marked UTF-16. A lone CR is preserved. BOM-less UTF-16
+and normalization inside Base64 are outside this rule.
+
+V6 also accepts a whole upload in hexadecimal or RFC 4648 Base32. Hex must
+be even length with one letter case. Base32 must use the uppercase standard
+alphabet, with exact padding and zero unused bits. Unpadded Base32 is
+accepted only for complete groups of eight symbols. Neither format allows
+whitespace or prefixes. At least 24 decoded bytes are required. Inputs
+with two canonical interpretations are skipped. Malformed or ambiguous
+encoded-looking text is still subject to the preceding v5 rules.
+
+Each view uses the registered raw exact, fixed-block, FastCDC and canary rules
+independently. They share
+registry lookups but never add matching bytes across views or profiles.
+Winnowing still applies in the v5 pass. Normalization needs no new registry
+profile. Evidence identifies the steps and byte size of the matched view.
+The manifest, receipt and release still use the original upload.
+
+The upload cap applies first. Text normalization generates at most two views.
+Whole-input decoding generates at most one view. No hex or Base32 output is
+transformed again. Both paths share the 2 MiB aggregate view budget, the
+25,000-row lookup limit per kind, and a cap of 25,000 matches plus intervals.
+Limit exhaustion or invalid BOM-marked UTF-16 makes the scan indeterminate
+and prevents release.
+
+After the text and whole-input rules allow a submission, ZIP inspection
+accepts single-disk archives with stored or deflated entries.
+The archive cap is 1 MiB, the central directory cap is 64 KiB, and at most 16
+entries are inspected. Each entry can expand to at most 256 KiB and 32 times
+its compressed size, with at most 1 MiB expanded across the archive. Entry
+bytes are processed in bounded chunks in memory. Structure, exact lengths
+and CRC are checked before release. Each entry is judged independently and
+its evidence identifies the entry by index. No entry is extracted to disk.
+
+V6 refuses recognized archives with encryption, streaming data descriptors,
+ZIP64, unsupported methods or metadata, unsafe paths, symlinks, overlaps,
+or recognized nested archives. Malformed ZIPs and exhausted shared budgets
+are indeterminate. ZIP entries receive no further transformations. The
+snapshot and any authorized download remain the original archive.
+
+V6 uses the existing policy and evidence columns at schema revision 0009.
+Use an audited policy change to revert to v5. Schema downgrade below 0009
+after using v6 is unsupported because it removes Winnowing history.
+
+Bootstrap does not select v6. The local activation and rollback verification
+does not change the live policy. The
+[independent evaluation and resource measurements](security-evaluation.md#independent-v6-pilot)
+are scoped to local runs.

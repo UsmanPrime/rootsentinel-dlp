@@ -229,7 +229,7 @@ export type PolicyInput = {
   "block_enabled"?: boolean;
   "cdc_threshold"?: (number | null);
   "expected_version": string;
-  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | "rs-policy-v4" | "rs-policy-v5" | null);
+  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | "rs-policy-v4" | "rs-policy-v5" | "rs-policy-v6" | null);
   "threshold"?: number;
   "winnowing_threshold"?: (number | null);
 };
@@ -257,6 +257,7 @@ export type ProfileEvidence = {
   "encoding"?: (EncodingInfo | null);
   "matches": Array<ProfileMatch>;
   "profile_id": string;
+  "transform"?: (TransformInfo | null);
 };
 
 export type ProfileMatch = {
@@ -368,6 +369,12 @@ export type TransferView = {
   "release_eligible": boolean;
   "scan": (ScanView | null);
   "state": string;
+};
+
+export type TransformInfo = {
+  "member_index"?: (number | null);
+  "steps": Array<"utf16-le" | "utf16-be" | "crlf-to-lf" | "hex" | "base32" | "zip">;
+  "transformed_size": number;
 };
 
 export type TransparencyKey = {

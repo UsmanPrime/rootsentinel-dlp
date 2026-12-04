@@ -1182,7 +1182,8 @@
                   "rs-policy-v2",
                   "rs-policy-v3",
                   "rs-policy-v4",
-                  "rs-policy-v5"
+                  "rs-policy-v5",
+                  "rs-policy-v6"
                 ],
                 "type": "string"
               },
@@ -1347,6 +1348,16 @@
           "profile_id": {
             "title": "Profile Id",
             "type": "string"
+          },
+          "transform": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransformInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1911,6 +1922,48 @@
           "release_eligible"
         ],
         "title": "TransferView",
+        "type": "object"
+      },
+      "TransformInfo": {
+        "additionalProperties": false,
+        "description": "The applied steps and size of a v6 view. Intervals count bytes in that view.",
+        "properties": {
+          "member_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Index"
+          },
+          "steps": {
+            "items": {
+              "enum": [
+                "utf16-le",
+                "utf16-be",
+                "crlf-to-lf",
+                "hex",
+                "base32",
+                "zip"
+              ],
+              "type": "string"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "transformed_size": {
+            "title": "Transformed Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps",
+          "transformed_size"
+        ],
+        "title": "TransformInfo",
         "type": "object"
       },
       "TransparencyKey": {

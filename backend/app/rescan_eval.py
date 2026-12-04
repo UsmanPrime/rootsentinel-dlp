@@ -102,6 +102,14 @@ def _fixed_profile(matches: list[MatchView], chunks: int) -> ProfileEvidence:
                      coverage=m.coverage, intervals=merged(m.intervals)) for m in matches])
 
 
+def layer_view(keys, rows, revision, digest):
+    """Match one transformed view independently. Its placeholder Merkle root stays internal."""
+    fixed = fixed_matches(keys, rows)
+    evidence = [_fixed_profile(fixed, keys.fixed_count), cdc_evidence(keys, rows), canary_evidence(keys, rows)]
+    return DetectionView(manifest=_manifest(keys.size, digest, keys.fixed_count), registry_revision=revision,
+                         matches=fixed, profiles=evidence)
+
+
 class Decoded(NamedTuple):
     """The decode step's result: the segments, or the fact that the decoded bytes exceeded the budget. Single use:
     ``rescan_upload`` empties the list once the keys are built, so the decoded bytes are not held during the lookups."""
@@ -157,14 +165,11 @@ def rescan_upload(s, data: bytes, revision: int, *, budget: int | None = None, g
     for digest, keys in keys_of.items():
         if not _hit(keys, rows):
             continue
-        fixed, content, canary = fixed_matches(keys, rows), cdc_evidence(keys, rows), canary_evidence(keys, rows)
-        if not (fixed or content.matches or canary.matches):
+        view = layer_view(keys, rows, revision, digest)
+        if not (view.matches or any(profile.matches for profile in view.profiles)):
             continue
-        evidence = [_fixed_profile(fixed, keys.fixed_count), content, canary]
-        view = DetectionView(manifest=_manifest(keys.size, digest, keys.fixed_count), registry_revision=revision,
-                             matches=fixed, profiles=evidence)
         layers[digest] = (view, {e.profile_id: {m.version_id: (m.asset_id, m.matched_bytes, m.matched_chunks) for m in e.matches}
-                                 for e in evidence})
+                                 for e in view.profiles})
     if not layers:
         return EMPTY
     occurrences: dict[str, list[Instance]] = defaultdict(list)

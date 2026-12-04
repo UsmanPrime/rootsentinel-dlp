@@ -1,16 +1,16 @@
 # Demo runbook: the grading window
 
-## Prepare policy v5 and receipts
+## Rehearse v6 locally and verify receipts
 
 1. Verify the release commit and that database migration `0009` has applied.
    Inspect each current protected version for complete Winnowing evidence.
 2. For each incomplete version, backfill from the original file through
    Protected Assets. Confirm the version and digest match. Keep the existing
    policy active if an asset owner cannot provide the original bytes.
-3. In Policies, create a version explicitly selecting `rs-policy-v5`.
+3. In the disposable local workspace, explicitly select `rs-policy-v6`.
    Confirm the fixed, FastCDC and Winnowing thresholds and partial-block
    setting before saving. Verify the active rule set and resubmit a synthetic
-   transfer to demonstrate it. To revert, create an audited v4 policy with
+   transfer to demonstrate it. To revert, create an audited v5 policy with
    the intended settings and re-evaluate pending transfers.
 4. The owner provisions an independent receipt HMAC keyring. From `backend`
    invoke `python -m app.audit_keys init-receipts <absolute-private-path>`
@@ -23,6 +23,17 @@
    private keyring and retain older keys while issued receipts must verify.
    See the [receipt key lifecycle](transfer-spec.md#receipt-key-operations).
 
+Select **Exact protected marker** or **Renamed protected marker**. Both
+upload the registered 2,560-byte synthetic marker under different filenames
+and should block in a seeded workspace. The benign note allows and can be
+downloaded once. The short shifted marker allows at the demo v4 thresholds.
+The longer shifted source and inserted-line source block via FastCDC at those
+thresholds. The Guide and authenticated teaching choices retain the distinct
+eight-block fixture for registration and Merkle proofs.
+
+Show v6 variants in the local workspace. An authorized operator must verify
+the hosted build and active policy before making a hosted detection claim.
+
 Open Evaluation to compare policies and profiles, then show the separate
 audit tamper check. To show the ECS projection, sign in as ADMIN and open
 the Integrity Explorer's Audit log tab. Download one page and point out the
@@ -32,24 +43,18 @@ audit permissions visible in the walkthrough.
 Graders may open the hosted application at any time from 29 November to 20 December. This page is the short list of what
 keeps it reachable in that time. The reasons and the numbers are in [deployment](deployment.md#hosting-budget).
 
-## Keep the service awake
+## Presentation preflight
 
-From 28 November until 20 December an external job at cron-job.org requests `https://rootsentinel-dlp.onrender.com/health`
-every 10 minutes. Render's free instance sleeps after 15 minutes without traffic, so a request every 10 minutes keeps it awake.
-
-* The job requests `/health` only. That route makes no database call, so the Neon database stays suspended while nobody uses
-  the application. Any other URL would wake the database on every request.
-* Create the job on 28 November and delete it on 21 December. The job needs no account of ours and no secret: it is a plain
-  GET with no headers.
-* A failed request in the job's history means the service was restarting or asleep. One failure is normal after a deploy;
-  several in a row need a look at the Render log.
+Use a presenter-initiated `/health` check before the session to allow for a
+cold start. It makes no database call. Keep the local rehearsal available
+if the hosted service is slow. Retain the dates on historical timings.
 
 ## Check the budget every few days
 
 | Where | Read | Act when | Action |
 |---|---|---|---|
-| Render dashboard, workspace billing page | Free instance hours used this month | Above 650 h | Suspend the other free services in the workspace until the month ends. If that is not enough, pause the keep-alive job at night |
-| Neon console, project dashboard or billing page | Compute CU-hours used this month | Above 70 CU-h | Confirm the compute size is pinned to 0.25 CU and that the keep-alive job requests `/health` only. Look in the Render log for traffic that is not ours |
+| Render dashboard, workspace billing page | Free instance hours used this month | Above 650 h | Owner reviews workspace usage |
+| Neon console, project dashboard or billing page | Compute CU-hours used this month | Above 70 CU-h | Owner checks compute size and investigates unexpected database activity |
 
 Expected values: about 72 h of Render time in November and about 480 h in December; Neon use that grows only on days when
 someone signs in.

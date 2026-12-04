@@ -308,10 +308,10 @@ Only fake user names are sent; no real password is used. Open `$U/health` first 
 
 ### Day of the demo
 
-Ten minutes before: run the smoke test (the warm-up loop wakes the service and the database). An awake service with no users makes
-no database call, so a keep-alive request to `/health` costs Render hours only (see the hosting budget below and the
-[demo runbook](demo-runbook.md)). Disable the ADMIN and class accounts afterwards (`"enabled": false` in your local file, upload it
-again, redeploy).
+Use a presenter-initiated `/health` request before the session to allow for
+a cold start. An awake service with no users makes no database call. Follow
+the [demo runbook](demo-runbook.md) and keep a local fallback. A policy change
+or redeployment requires a separate owner decision.
 
 ### Hosting budget
 
@@ -320,7 +320,7 @@ change; the figures marked "operator" were read from the dashboards by the opera
 
 | Resource | Allowance | Use during the grading window | What is left |
 |---|---|---|---|
-| Render free instance hours | 750 hours per month, shared by every free service in the workspace (vendor) | Always on from 28 November to 20 December: 3 days x 24 h = about 72 h in November, 20 days x 24 h = about 480 h in December | About 270 h in December for the other services in the workspace |
+| Render free instance hours | 750 hours per month, shared by every free service in the workspace (vendor) | Historical always-on estimate: 3 days x 24 h in November and 20 days x 24 h in December | About 270 h in December under that estimate |
 | Neon compute, before this change | 100 CU-hours per project per month (vendor); 1.62 CU-hours used from 8 to 10 November (operator) | The maintenance loop queried the database every 60 s, so an awake service kept the compute awake: 0.25 CU x 24 h = 6 CU-hours per day, about 120 CU-hours over 20 days | Nothing: the allowance would run out and Neon would suspend the database during grading |
 | Neon compute, after this change | the same 100 CU-hours | An idle awake service makes no database call, so the compute suspends after Neon's idle delay and runs only while someone uses the application. Two hours of real use per day at 0.25 CU is 0.5 CU-hours per day, about 10 CU-hours over 20 days (an estimate, not a measurement) | About 90 CU-hours |
 
@@ -341,10 +341,12 @@ Operator steps (dashboards change; where this text and the vendor page disagree,
    month across all free services.
 3. **Read Neon usage.** In the Neon console open the project's dashboard or the billing page; it shows the compute CU-hours used
    this month.
-4. **Keep-alive rule.** The external keep-alive job requests `/health` and nothing else. A keep-alive that loads a page that
-   signs in, or calls any `/api/v1` route, wakes the database every time and brings back the "before" row.
+4. **Idle behavior.** Use on-demand checks. Authentication and operational
+   routes wake the database and should not be polled to hold the service awake.
 
-The dates, thresholds and the keep-alive job itself are in the [demo runbook](demo-runbook.md).
+The [demo runbook](demo-runbook.md) lists the presentation preflight and budget checks.
+V6 is opt-in. The [local constrained benchmark](security-evaluation.md#local-resource-measurement)
+leaves negligible headroom against the prior 15 s target and does not establish hosted readiness.
 
 ### Audit integrity on a hosted free tier
 

@@ -1,0 +1,44 @@
+{
+  "cpu_max": "15000 100000",
+  "memory_max_bytes": 536870912,
+  "database": "disposable PostgreSQL 17",
+  "payload_bytes": 918198,
+  "payload_sha256": "bff7f41637820316c07c7ec84660aa000e1b74a0cd0b645231f53154a8eb9c5a",
+  "warmup_protected": {
+    "status": 201,
+    "state": "BLOCKED",
+    "reason": "ZIP_EXACT_PROTECTED_FILE",
+    "elapsed_seconds": 0.582
+  },
+  "single": {
+    "status": 201,
+    "state": "ALLOWED",
+    "reason": "NO_QUALIFYING_MATCH",
+    "elapsed_seconds": 6.776
+  },
+  "peak_after_single": {
+    "process_peak_rss_mib": 163.29,
+    "cgroup_peak_mib": 248.2,
+    "cpu_usage_usec": 5683254
+  },
+  "concurrent": [
+    {
+      "status": 201,
+      "state": "ALLOWED",
+      "reason": "NO_QUALIFYING_MATCH",
+      "elapsed_seconds": 13.095
+    },
+    {
+      "status": 201,
+      "state": "ALLOWED",
+      "reason": "NO_QUALIFYING_MATCH",
+      "elapsed_seconds": 14.988
+    }
+  ],
+  "concurrent_wall_seconds": 14.989,
+  "peak_after_concurrent": {
+    "process_peak_rss_mib": 163.29,
+    "cgroup_peak_mib": 248.2,
+    "cpu_usage_usec": 7986893
+  }
+}
