@@ -137,4 +137,3 @@ def evaluate(s, data, revision, policy, prior):
     except Indeterminate as error:
         reason = limit_reason if error.code == "EVIDENCE_LIMIT" else error.code
         return DecisionView(outcome="INDETERMINATE", reason=reason, qualifying_versions=[]), []
-
