@@ -101,3 +101,49 @@ def test_backfill_is_idempotent_authenticated_and_matches_via_gateway(system, en
     stale = submit(client, RENAMED, filename="calibration.py").json()
     assert (stale["state"], stale["reason"]) == ("ERROR", "SOURCE_BACKFILL_REQUIRED")
     assert release(client, stale["id"]).status_code == 409
+
+
+def test_v8_needs_a_confirmed_number_of_assets_without_a_source_profile(system, enterprise_client):
+    client, code = enterprise_client, "SOURCE_UNINDEXED_CONFIRMATION_REQUIRED"
+    program = add(system, "Program", ORIGINAL)
+    other = add(system, "Contract", b"Synthetic contract words")
+    retired = add(system, "Old contract", b"Synthetic old contract words")
+    assert client.post(f"/api/v1/assets/{retired.asset_id}/retire").is_success
+
+    def options():
+        return client.get("/api/v1/policies/options").json()
+
+    def select(rule_set="rs-policy-v8", **extra):
+        active = client.get("/api/v1/policies/active").json()
+        return client.post("/api/v1/policies", json={"expected_version": active["id"], "rule_set": rule_set, **extra})
+
+    assert options() == {"rule_sets": [f"rs-policy-v{n}" for n in range(1, 9)], "unindexed_assets": 2}
+    for extra in ({}, {"confirm_unindexed_assets": 0}, {"confirm_unindexed_assets": 1}, {"confirm_unindexed_assets": 3}):
+        response = select(**extra)
+        assert response.status_code == 409 and response.json()["error"]["code"] == code
+    for value in (-1, True, "2"):
+        assert select(confirm_unindexed_assets=value).status_code == 422
+    assert select("rs-policy-v7", confirm_unindexed_assets=2).status_code == 422
+    assert client.get("/api/v1/policies/active").json()["rule_set"] == "rs-policy-v1"
+    accepted = select(confirm_unindexed_assets=2)
+    assert accepted.status_code == 201 and accepted.json()["unindexed_assets"] == 2
+    assert "unindexed_assets" not in client.get("/api/v1/policies/active").json()
+
+    # The confirmed gap is real: a renamed copy of an asset that has no source profile passes.
+    assert submit(client, RENAMED, filename="a.py").json()["state"] == "ALLOWED"
+    assert index(client, program, ORIGINAL).json()["added"]
+    assert submit(client, RENAMED, filename="a.py").json()["reason"] == "SOURCE_FINGERPRINT_MATCH"
+
+    # Another version of the same rule set needs a new confirmation, also when the rule set is left out.
+    assert select(confirm_unindexed_assets=2).json()["error"]["code"] == code
+    assert select(None).json()["error"]["code"] == code
+    assert select(None, confirm_unindexed_assets=1).json()["unindexed_assets"] == 1
+    assert client.post(f"/api/v1/assets/{other.asset_id}/retire").is_success
+    assert options()["unindexed_assets"] == 0
+    assert select().json()["unindexed_assets"] == 0
+    assert "unindexed_assets" not in select("rs-policy-v7").json()
+
+
+def test_the_rule_sets_on_offer_depend_on_the_server_setting(client, login):
+    login(client)
+    assert client.get("/api/v1/policies/options").json() == {"rule_sets": [f"rs-policy-v{n}" for n in range(1, 7)], "unindexed_assets": None}

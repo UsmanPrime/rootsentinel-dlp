@@ -6,20 +6,22 @@ import re
 import subprocess
 import sys
 from threading import Event, Thread
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
 from .document_worker import MAX_INPUT, MAX_TEXT
 from .errors import Indeterminate
 
 
-IMAGE = re.compile(r"[a-z0-9./:_-]+@sha256:[0-9a-f]{64}")
+IMAGE = re.compile(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}")
 NAME = re.compile(r"rs-doc-[0-9a-f]{32}")
 MODES = ("pdf", "docx", "ocr-png")
 WALL_SECONDS = 6  # the container
 TOTAL_SECONDS = 8.0  # create, run and remove
 REMOVE_SECONDS = 1.0  # kept back from the run for the removal
 CONTROL_SECONDS = 3
+LABEL = "rootsentinel.document.expires"
+LIFETIME_SECONDS = 60  # far above TOTAL_SECONDS, so another supervisor of this host never loses a container in use
 SCRATCH = "/run/rootsentinel-scratch"
 _WORKER_ERRORS = frozenset({b"DOCUMENT_MALFORMED", b"DOCUMENT_UNSUPPORTED", b"DOCUMENT_ENCRYPTED",
                             b"DOCUMENT_EXHAUSTED", b"DOCUMENT_UNAVAILABLE", b"DOCUMENT_INCOMPLETE"})
@@ -28,7 +30,7 @@ _WORKER_ERRORS = frozenset({b"DOCUMENT_MALFORMED", b"DOCUMENT_UNSUPPORTED", b"DO
 def container_args(image: str, name: str, kind: str) -> tuple[str, ...]:
     if not IMAGE.fullmatch(image) or not NAME.fullmatch(name) or kind not in MODES:
         raise ValueError("Parser image must be pinned and parser mode must be allowlisted")
-    return ("create", "--name", name, "--pull", "never", "--interactive", "--network", "none", "--ipc", "none",
+    return ("create", "--name", name, "--label", f"{LABEL}={int(time()) + LIFETIME_SECONDS}", "--pull", "never", "--interactive", "--network", "none", "--ipc", "none",
             "--read-only", "--tmpfs", f"{SCRATCH}:rw,noexec,nosuid,nodev,size=8m,mode=0700,uid=65532,gid=65532",
             "--user", "65532:65532", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--memory", "256m", "--memory-swap", "256m", "--cpus", "0.5",
@@ -69,6 +71,21 @@ class DocumentSupervisor:
             raise Indeterminate("DOCUMENT_UNAVAILABLE")
         self.command = (str(docker), "--host", "unix:///var/run/docker.sock")
         self.image = image
+        self._remove_expired()
+
+    def _remove_expired(self):
+        """Remove containers that a failed removal or a stopped supervisor left behind. A failure here changes nothing:
+        the next start tries again, and an extraction still needs its own container."""
+        try:
+            listed = subprocess.run((*self.command, "ps", "--all", "--filter", f"label={LABEL}", "--format",
+                                     f'{{{{.Names}}}} {{{{.Label "{LABEL}"}}}}'), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=CONTROL_SECONDS, check=False).stdout
+            for line in listed.decode("ascii", "replace").splitlines()[:16]:
+                name, _, expires = line.strip().partition(" ")
+                if NAME.fullmatch(name) and re.fullmatch(r"[0-9]{1,12}", expires) and int(expires) < time():
+                    self._control(("rm", "--force", name))
+        except (OSError, subprocess.TimeoutExpired):
+            return
 
     def within(self, seconds):
         """This supervisor with less time for one extraction."""

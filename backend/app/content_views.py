@@ -80,6 +80,9 @@ class Inspection:
     def views(self) -> tuple[ContentView, ...]:
         return tuple(self._views.values())
 
+    def view(self, identifier: str) -> ContentView:
+        return self._views[identifier]
+
     def _refuse(self, status: InspectionStatus):
         if self._failure is None:
             self._failure = status
@@ -99,9 +102,9 @@ class Inspection:
         for name, value in charges.items():
             self._remaining[name] -= value
 
-    def charge(self, *, objects=0, work=0, evidence=0):
-        """Reserve candidate objects, parser or matcher work, and evidence items before processing."""
-        self._reserve(objects=objects, work=work, evidence=evidence)
+    def charge(self, *, objects=0, work=0, evidence=0, derived_bytes=0):
+        """Reserve candidate objects, parser or matcher work, evidence items and content kept without a view."""
+        self._reserve(objects=objects, work=work, evidence=evidence, derived_bytes=derived_bytes)
 
     def remaining(self, dimension: str) -> int:
         self.require_valid()

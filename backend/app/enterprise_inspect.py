@@ -6,10 +6,11 @@ from time import monotonic
 
 from . import canaries, enterprise_archives, enterprise_text, source_fingerprints, source_registry
 from .content_views import InspectionStatus, Limits, evaluate_required
+from .enterprise_encoded import TRANSFORM as BASE64_VIEW, EncodedContent, is_opaque_picture
 from .errors import Indeterminate
 from .policy import RULE_SET_V3, evaluate_v3
 from .rescan_eval import layer_view
-from .rescan_match import LayerKeys, fetch_rows, layer_keys
+from .rescan_match import LayerKeys, fetch_rows, layer_keys, registered_lengths
 from .schemas import ContentViewInfo, DecisionView, ProfileEvidence, ProfileMatch
 
 
@@ -22,6 +23,7 @@ DOCUMENT_WALL_SECONDS = 10.0
 LOCKED_DOCUMENT_SECONDS = 5.0  # an inspection that runs while the tenant row is locked
 REPAIRED_CANARY = re.compile(rb"RSC1-([A-Z2-7]{1,25})[ \n]([A-Z2-7]{1,25})(?![A-Z2-7])")
 REPAIRED_PROFILE = "rs-canary-separator-v1"
+PICTURES_PROFILE = "rs-uninspected-pictures-v1"
 
 
 class InspectionClock:
@@ -96,8 +98,10 @@ def _extract(inspection, check_time, filename="", document_extractor=None, *, ro
             continue
         check_time()
         inspection.charge(work=len(view.data))
+        document = _document_mode(view.data, filename if view is root else "")
+        if document == "ocr-png" and document_extractor is None and not require_documents:
+            raise Indeterminate("INSPECTION_UNSUPPORTED")  # its text would pass unseen
         if document_extractor is not None or require_documents:
-            document = _document_mode(view.data, filename if view is root else "")
             if document is not None:
                 if document_extractor is None:
                     raise Indeterminate("DOCUMENT_UNAVAILABLE")
@@ -141,7 +145,7 @@ def _extract(inspection, check_time, filename="", document_extractor=None, *, ro
     return InspectionStatus.COMPLETE
 
 
-def _profile_evidence(s, views, revision, policy, charge, check_time):
+def _profile_evidence(s, views, pieces, revision, policy, charge, check_time):
     root = views[0]
     root_digest = root.provenance.sha256
     keys, repaired = {}, {}
@@ -154,6 +158,17 @@ def _profile_evidence(s, views, revision, policy, charge, check_time):
         if digest != root_digest:
             charge(work=4 * len(view.data))
             keys[digest] = layer_keys(view.data)
+    lengths = registered_lengths(s) if pieces else None
+    located = {}
+    for number, (digest, piece) in enumerate(pieces.items()):
+        if number % 128 == 0:
+            check_time()
+        if digest in repaired:
+            continue
+        candidates = _repaired_candidates(piece.data, charge) if b"RSC1-" in piece.data else {}
+        lookup = layer_keys(piece.data, lengths)
+        if lookup.live or candidates:
+            repaired[digest], keys[digest], located[digest] = candidates, lookup, piece
     if not keys and not any(repaired.values()):
         return {}, []
     # Use the existing batched, visitor-scoped lookups. Repaired keys are for hash lookup only.
@@ -198,15 +213,37 @@ def _profile_evidence(s, views, revision, policy, charge, check_time):
                                        transform_id=info.transform_id, ordinal=info.ordinal,
                                        parent_span=info.parent_span, size=info.size, depth=info.depth)
             evidence.append(profile.model_copy(update={"view": location}))
+    for digest, piece in located.items():
+        for profile in matches.get(digest, ()):
+            charge(evidence=1 + sum(1 + len(match.intervals) for match in profile.matches))
+            evidence.append(profile.model_copy(update={"view": _piece_location(piece, paths)}))
     check_time()
     return decisions, evidence
+
+
+def _piece_location(piece, paths):
+    info, chain = piece.view.provenance, []
+    while piece is not None:
+        chain.append(piece.view.provenance.id)
+        above = paths.get(piece.parent.view.provenance.id)
+        piece = piece.parent if above is None else None
+    return ContentViewInfo(id=info.id, path=(*above, *reversed(chain)), parent_id=info.parent_id, transform_id=info.transform_id,
+                           ordinal=info.ordinal, parent_span=info.parent_span, size=info.size, depth=info.depth)
 
 
 def _source_evidence(s, views, filename, policy, charge, check_time):
     computed, paths, evidence = {}, {}, []
     required = filename.lower().endswith((".py", ".pyw"))
-    parents = {view.provenance.parent_id for view in views} if required else set()
-    required_digests = {view.provenance.sha256 for view in views if view.provenance.id not in parents} if required else set()
+    required_digests = set()
+    if required:
+        # The file itself has to be readable source. A value encoded inside it does not.
+        inside = set()
+        for view in views:
+            if view.provenance.transform_id == BASE64_VIEW or view.provenance.parent_id in inside:
+                inside.add(view.provenance.id)
+        own = [view.provenance for view in views if view.provenance.id not in inside]
+        parents = {info.parent_id for info in own}
+        required_digests = {info.sha256 for info in own if info.id not in parents}
     for view in views:
         info = view.provenance
         paths[info.id] = (*paths.get(info.parent_id, ()), info.id)
@@ -231,13 +268,31 @@ def _source_evidence(s, views, filename, policy, charge, check_time):
     return evidence, versions
 
 
-def evaluate(s, data, revision, policy, prior, *, source_enabled=False, filename="", document_extractor=None):
+def wanted_text(source_enabled):
+    """Which decoded text needs a view of its own although nothing in it can be opened: source that will be compared."""
+    return source_fingerprints.looks_like_python if source_enabled else lambda data: False
+
+
+def evaluate(s, data, revision, policy, prior, *, source_enabled=False, filename="", document_extractor=None, earlier=None):
+    """``earlier`` is what ``enterprise_encoded.reusable`` kept of the rs-policy-v4 step. Without it that step is repeated."""
     clock = InspectionClock(document_extractor)
     check_time = clock.check
     evidence = []
+    encoded = EncodedContent(check_time, wanted_text(source_enabled), earlier)
+
+    def extract(inspection):
+        status = _extract(inspection, check_time, filename, clock.extractor, additional_transform=encoded)
+        for view in encoded.reopen(inspection):
+            status = _extract(inspection, check_time, "", clock.extractor, root=view, additional_transform=encoded)
+        return status
 
     def match(views, charge):
-        decisions, profiles = _profile_evidence(s, views, revision, policy, charge, check_time)
+        pictures = encoded.pictures | {view.provenance.sha256 for view in views if is_opaque_picture(view.data)}
+        if pictures:
+            charge(evidence=1)
+            evidence.append(ProfileEvidence(profile_id=PICTURES_PROFILE, chunk_count=0, matches=[],
+                                            uninspected_images=len(pictures)))
+        decisions, profiles = _profile_evidence(s, views, encoded.pieces, revision, policy, charge, check_time)
         refusal = next((d for d in decisions.values() if d.outcome == "INDETERMINATE"), None)
         if refusal is not None:
             return refusal
@@ -255,6 +310,5 @@ def evaluate(s, data, revision, policy, prior, *, source_enabled=False, filename
         return DecisionView(outcome="BLOCK", reason=reason,
                             qualifying_versions=sorted({version for d in blocks for version in d.qualifying_versions}))
 
-    decision = evaluate_required(prior, data, LIMITS,
-                                 lambda inspection: _extract(inspection, check_time, filename, clock.extractor), match)
+    decision = evaluate_required(prior, data, LIMITS, extract, match)
     return decision, evidence if decision.outcome != "INDETERMINATE" else []

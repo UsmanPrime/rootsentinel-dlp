@@ -23,6 +23,8 @@ for, so an earlier policy is always judged by its own rules.
 | `rs-policy-v4` | The same as v3, also on every base64 decoded segment of the upload | `threshold`, `block_enabled`, `cdc_threshold` |
 | `rs-policy-v5` | v4 plus Winnowing on the upload and decoded Base64 | v4 parameters and `winnowing_threshold` |
 | `rs-policy-v6` | v5 plus bounded text normalization, whole-input decoding and ZIP inspection | Same as v5 |
+| `rs-policy-v7` | v6 plus nested archives, more encodings, Base64 inside any view, and repaired canary tokens. Off by default | Same as v5 |
+| `rs-policy-v8` | v7 plus comparison of Python source. Off by default | Same as v5 |
 
 `rs-policy-v1` is the evaluation described below as it always was. Its behaviour, its tests and the
 cost of a scan under it are unchanged: the content-defined profile is not computed and its table is not
@@ -296,3 +298,82 @@ Bootstrap does not select v6. The local activation and rollback verification
 does not change the live policy. The
 [independent evaluation and resource measurements](security-evaluation.md#independent-v6-pilot)
 are scoped to local runs.
+
+## rs-policy-v7 and rs-policy-v8
+
+Both rule sets are off by default. The server offers them only when `ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED` is exactly
+`true`, and an administrator then has to create a policy version that names one. The hosted demo does not set the flag.
+`GET /api/v1/policies/options` tells an administrator which rule sets are on offer. If the flag is removed while one of them
+is active, every scan and release is refused with `ENTERPRISE_POLICY_DISABLED` until the administrator selects v1 to v6. The
+rule sets v1 to v6 behave the same with and without the flag. The database cannot be downgraded below revision 0010 while a
+policy version names v7 or v8.
+
+V7 keeps the v6 decision when it blocks or is indeterminate. After an ALLOW it derives views and judges each one with the
+exact, fixed-block, content-defined and canary rules. Matching bytes are never added up across views. The order of the
+derivation is as follows.
+
+| Content | What happens |
+|---|---|
+| gzip, tar and ZIP, also inside each other | Each member is a view |
+| UTF-16 with or without a byte order mark, CRLF, decomposed accents | The normalized text is a view |
+| A whole view in hexadecimal or Base32, on one line or in lines of any equal length, with or without a final line break | The decoded bytes are a view |
+| Base64 of at least 32 characters anywhere in a view | The decoded bytes are matched. If they can be opened, for example an archive or UTF-16 text, they are a view as well |
+| A canary token that is split by spaces or invisible characters | The repaired token is checked against the registered tokens |
+| PDF, Word and PNG | Held with `INSPECTION_UNSUPPORTED`, because this server has no document reader |
+| JPEG, GIF, TIFF, WebP, BMP, AVIF and HEIF | Matched by their bytes and allowed. The evidence has an `rs-uninspected-pictures-v1` entry with the number of different pictures in `uninspected_images`, and the interface shows it |
+
+One inspection may use 4 MiB of derived content, a depth of 4, 96 views, 48 MiB of work, 4,096 evidence entries and 4 seconds.
+Reaching a limit gives `INSPECTION_EXHAUSTED`, and nothing is released. Hexadecimal or Base32 text that is damaged, or that can
+be read as both, is held when its lines have the usual length of 16 to 256 characters. Shorter damaged text and text that
+only contains digits is ordinary text.
+
+V8 adds the profile `rs-python-source-v1`. It parses Python 3.12 source without running it and compares token fingerprints in
+which local names are left out. A text is treated as source when its name ends in `.py` or `.pyw`, or when it has a line that
+defines a function or class or imports a name, together with a second kind of source line. A file that is treated as source and cannot be
+parsed is held. An asset is compared only when an administrator has added its source profile with the original bytes. The
+answer to a policy change that selects v8 gives the number of current assets without one in `unindexed_assets`. When the
+number is not zero, the request must repeat it in `confirm_unindexed_assets`; otherwise the server answers 409
+`SOURCE_UNINDEXED_CONFIRMATION_REQUIRED` and keeps the active policy. The public demonstration assets are not counted.
+
+### Known limits of v7 and v8
+
+| Not found or not checked | Reason |
+|---|---|
+| Hexadecimal or Base32 after a label, inside other text, or in lines of different lengths | Only a whole view is decoded |
+| Base64 shorter than 32 characters, or split by foreign characters | As under v4 |
+| Several Base64 pieces of one protected file inside an archive or another encoding | Each piece is judged on its own there. The combination per depth of v4 applies to the original upload |
+| Base85, uuencode, quoted-printable, UTF-32, URL encoding, raw zlib or Brotli data, bzip2, xz, 7z and RAR content | Not decoded. Archives of the last four kinds are held |
+| UTF-16 without a byte order mark whose first 128 bytes do not show the pattern of Latin text | The byte order is estimated from the start of the view |
+| A PDF that has other bytes before its header and no `.pdf` name | A format is recognized by its first bytes or by the file name |
+| Text that is visible in a picture | Pictures are counted, not read |
+| Content in the extra fields of a ZIP entry that v6 accepts, such as timestamps | The fields are checked for their kind, not searched |
+| Encrypted content | Held |
+| An ordinary file that is very large or has many members | It can reach a limit and is then held |
+| A short random value that begins like gzip or UTF-16 | Below 256 bytes it is treated as gzip only with a valid header and as UTF-16 only if it decodes |
+| A renamed copy of a program without a source profile, a program in another language, or one that is a small part of a larger file | v8 needs a profile, supports Python only and requires a share of 45 percent of the tokens |
+| Two source-like lines in ordinary text | Under v8 such a text is held when it is not valid Python |
+
+### Native content-defined chunking
+
+The content-defined profile has a Python implementation, which is the default, and an optional native one that must give the
+same chunks. Tests compare both on fixed vectors and on random input, and the service compares them on a small sample when it
+starts with the native one. During a scan the server checks only that the cuts of the native module have legal sizes and cover
+the file. A module that returned wrong but legal cuts would not be noticed at run time. The native module must therefore be built from the source in
+`native/cdc` and pass the tests on the machine type that uses it.
+
+### Document reader
+
+The reader for PDF, Word and PNG files runs in an isolated container and is not connected to the gateway. Its rules matter for a
+service that connects it. It accepts a file only when every byte is accounted for.
+
+| Held | Remark |
+|---|---|
+| Content after the last end marker of a PDF, between its objects, or after the end of a compressed stream | Readable comments are reported as text |
+| A PDF with pictures, forms, scripts, attachments, earlier versions, unmapped fonts, or a filter other than Flate, ASCII85 and ASCIIHex | An older file that uses LZW is also held |
+| A PNG with bytes after its end, text, camera data, a colour profile or an unknown part | Some screenshot tools add these. Saving the picture again without them helps |
+| A Word file with pictures, objects, macros, linked content, or data in a directory entry | |
+
+The names, attributes and text of the parts that describe a Word file are reported with the additional text. Text recognition
+returns only the words it recognizes, and letters drawn as shapes in a PDF are not text. Readable characters inside a font
+program or a colour profile are reported, but data that is compressed inside one is not opened. The extra fields and
+timestamps of the ZIP container and the eight digit revision numbers of Word are not reported.

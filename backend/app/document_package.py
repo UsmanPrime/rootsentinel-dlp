@@ -97,7 +97,8 @@ def members(data):
         expanded += size
         if size > MAX_PART or expanded > MAX_EXPANDED or size > max(compressed, 1) * MAX_RATIO:
             raise Indeterminate("DOCUMENT_EXHAUSTED")
-        if name.casefold() in names or (method == 0 and size != compressed) or (name.endswith("/") and size):
+        # An empty directory entry may still be marked as compressed, which takes two bytes.
+        if name.casefold() in names or (method == 0 and size != compressed) or (name.endswith("/") and (size or compressed > 2)):
             raise Indeterminate("DOCUMENT_MALFORMED")
         names.add(name.casefold())
         (local_magic, _, local_flags, local_method, _, _, local_crc, local_compressed, local_size, local_name_size,
@@ -215,13 +216,12 @@ class _Reader:
         self.value(instructions.replace("\x13", " "))
 
     def relationships(self, root):
+        self.dump(root)
         for element in root:
             kind = element.get("Type", "").rpartition("/")[2]
             external = element.get("TargetMode", "Internal") != "Internal"
             if kind not in _LINKED or external != (kind == "hyperlink" and external):
                 raise Indeterminate("DOCUMENT_UNSUPPORTED")  # linked or embedded content
-            if kind == "hyperlink" or external:
-                self.value(element.get("Target", ""))
 
 
 def _parse(raw, reader):
@@ -233,6 +233,10 @@ def _parse(raw, reader):
         # Refuse every declaration except the XML processing instruction: no DTD, entity, comment or CDATA section.
         if "<!" in text or "<?" in re.sub(r"\A\s*<\?xml\s[^<>]*\?>", "", text):
             raise Indeterminate("DOCUMENT_UNSUPPORTED")
+        declaration = re.match(r"\s*<\?xml\s[^<>]*\?>", text)
+        if declaration is not None:
+            for quoted in re.findall(r"""encoding\s*=\s*("[^"]*"|'[^']*')""", declaration[0]):
+                reader.name(quoted[1:-1])
         for prefix, quoted in re.findall(r"""xmlns(?::([\w.-]+))?\s*=\s*("[^"]*"|'[^']*')""", text):
             reader.name(prefix)
             reader.name(quoted[1:-1])
@@ -256,7 +260,11 @@ def extract_docx(data, append):
     except ImportError:
         raise Indeterminate("DOCUMENT_UNAVAILABLE") from None
     try:
-        found = {member.name: member for member in members(data) if not member.name.endswith("/")}
+        everything = members(data)
+        found = {member.name: member for member in everything if not member.name.endswith("/")}
+        folders = [member for member in everything if member.name.endswith("/")]
+        for member in folders:
+            zip_inspect.member_payload(data, member)
         if "[Content_Types].xml" not in found or "word/document.xml" not in found:
             raise Indeterminate("DOCUMENT_MALFORMED")
         if any(not _known(name, "") for name in found):
@@ -267,10 +275,18 @@ def extract_docx(data, append):
     except Indeterminate as error:
         raise Indeterminate(error.code if error.code.startswith("DOCUMENT") else "DOCUMENT_MALFORMED") from None
     reader = _Reader(append)
+    for member in folders:
+        reader.name(member.name)
+    for name in found:
+        # The part that a relationship part belongs to. A name that belongs to none is reported.
+        owner = name.replace("_rels/", "").removesuffix(".rels")
+        if _RELS.fullmatch(name) and name != "_rels/.rels" and owner not in found:
+            reader.name(owner.rpartition("/")[2])
     preview = parts.pop("docProps/thumbnail.jpeg", None)
     if preview is not None and sha256(preview).hexdigest() != _EMPTY_PREVIEW:
         raise Indeterminate("DOCUMENT_UNSUPPORTED")
     types = _parse(parts.pop("[Content_Types].xml"), reader)
+    reader.dump(types)
     for element in types:
         declared = element.get("ContentType", "").casefold()
         if "macro" in declared or "vba" in declared or (
@@ -281,6 +297,7 @@ def extract_docx(data, append):
         if name == "word/document.xml":
             if root.tag != _W + "document" or [child.tag for child in root if child.tag != _W + "background"] != [_W + "body"]:
                 raise Indeterminate("DOCUMENT_UNSUPPORTED")
+            reader.attributes(root)
             for child in root:
                 if (child.tail or "").strip():
                     raise Indeterminate("DOCUMENT_UNSUPPORTED")

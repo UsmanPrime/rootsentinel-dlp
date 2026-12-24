@@ -30,13 +30,13 @@ from .gateway_models import AuditHead, Transfer
 from . import feed
 from .feed_api import install_feed_routes
 from .visitors import LOG as VISITOR_LOG, VisitorService, visitor_user_ids
-from .policy import active_policy, change_policy, policy_view
+from .policy import active_policy, change_policy, policy_options, policy_view
 from .registry import (add_missing_profiles, asset_view, bound_lock_wait, is_lock_timeout, lock_state,
                        manifest_for, register, retire, version_fingerprint, version_view)
 from .scans import get_scan, needs_winnowing, predecode, run_scan
 from .schemas import (
     AssetPage, AssetView, AuthView, ErrorView, IntegrityInput, IntegrityView, Label,
-    LoginInput, PolicyInput, PolicyPage, PolicyView, ProfileView, ProofView, ScanPage, ScanSummary,
+    LoginInput, PolicyInput, PolicyOptionsView, PolicyPage, PolicyView, ProfileView, ProofView, ScanPage, ScanSummary,
     ScanView, SourceBackfillView, UserView, VersionView, VersionSummary,
 )
 from . import profiles, source_fingerprints, source_registry, winnowing_eval
@@ -315,7 +315,7 @@ class RequestGuard:
 
 
 def create_app(settings: Settings | None = None, *, cdc_backend="python"):
-    from .crypto.cdc_native import use_backend, validate_backend
+    from .crypto.cdc_native import BackendMiddleware, validate_backend
 
     validate_backend(cdc_backend)
     settings = settings or Settings.from_environment()
@@ -401,10 +401,8 @@ def create_app(settings: Settings | None = None, *, cdc_backend="python"):
     app.state.intake_slots = anyio.CapacityLimiter(2)
     app.add_middleware(RequestGuard, settings=settings)
 
-    @app.middleware("http")
-    async def select_cdc(request, call_next):
-        with use_backend(cdc_backend):
-            return await call_next(request)
+    if cdc_backend != "python":
+        app.add_middleware(BackendMiddleware, backend=cdc_backend)
 
     @app.exception_handler(DomainError)
     async def domain_error(_, exc):
@@ -661,10 +659,16 @@ def create_app(settings: Settings | None = None, *, cdc_backend="python"):
         with db.transaction() as s:
             return PolicyPage(items=[policy_view(p) for p in s.scalars(select(PolicyVersion).order_by(PolicyVersion.number.desc()).offset(offset).limit(limit))], offset=offset, limit=limit)
 
+    @app.get("/api/v1/policies/options", response_model=PolicyOptionsView)
+    def available_policies(actor: Actor):
+        """The rule sets this server offers, and what rs-policy-v8 would not compare. The policy page reads it when needed."""
+        with db.transaction() as s:
+            return policy_options(s, actor, enterprise_enabled=settings.enterprise_detection_enabled)
+
     @app.post("/api/v1/policies", response_model=PolicyView, status_code=201)
     def update_policy(body: PolicyInput, actor: Actor):
         with db.transaction() as s:
-            result = change_policy(s, actor, body, enterprise_enabled=settings.enterprise_detection_enabled)
+            result = change_policy(s, actor, body, enterprise_enabled=settings.enterprise_detection_enabled, confirmation=True)
             gateway.audit.append(s, "POLICY_CHANGED", actor.id, result.id, policy_id=result.id)
             return result
 

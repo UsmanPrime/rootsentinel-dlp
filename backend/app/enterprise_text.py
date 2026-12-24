@@ -8,69 +8,88 @@ from unicodedata import normalize
 
 from .content_views import ContentView, Inspection
 from .errors import Indeterminate
-from .transforms import BASE32_ALPHABET, BASE32_PAD_BITS, HEX, base32_size
+from .transforms import BASE32_ALPHABET, BASE32_PAD_BITS, HEX, MIN_DECODED_BYTES
 
 
-_HEX = frozenset(b"0123456789ABCDEFabcdef")
-_BASE32 = frozenset(BASE32_ALPHABET)
+_HEX_TEXT = re.compile(rb"[0-9A-Fa-f\r\n]+")
+_BASE32_TEXT = re.compile(rb"[A-Z2-7\r\n]++[=\r\n]*+")
+_HEX_LINE = re.compile(rb"[0-9A-Fa-f]+")
+_BASE32_LINE = re.compile(rb"[A-Z2-7]+")
+_BASE32_BODY = re.compile(rb"[A-Z2-7]+={0,6}")
 _SIGNAL = re.compile(rb"[2-7]")
+_LETTER = re.compile(rb"[A-Za-z]")
+_USUAL_WIDTH = range(16, 257)  # the line lengths of ordinary tools
+_MIN_HEX, _MIN_BASE32 = 2 * MIN_DECODED_BYTES, 40
 _COMBINING_UTF8 = re.compile(rb"(?:\xcc[\x80-\xbf]|\xcd[\x80-\xaf])")
 _SAMPLE = 128
 
 
-def _wrapped(data: bytes, first_end: int) -> tuple[str, int] | None:
-    if first_end < 16 or first_end > 257 or first_end >= len(data) - 1:
-        return None
-    crlf = data[first_end - 1] == 13
-    first = data[:first_end - crlf]
+def _consistent(body: bytes, width: int, crlf: bool, breaks: int) -> bool:
+    """Every line has ``width`` characters, except that the last one may be shorter."""
+    step = width + 1 + crlf
+    if crlf:
+        return body.count(b"\r") == breaks and body[width::step] == b"\r" * breaks and body[width + 1::step] == b"\n" * breaks
+    return b"\r" not in body and body[width::step] == b"\n" * breaks
+
+
+def _base32_bytes(symbols: bytes) -> int:
+    if len(symbols) % 8 or _BASE32_BODY.fullmatch(symbols) is None:
+        return 0
+    text = symbols.rstrip(b"=")
+    unused = BASE32_PAD_BITS.get(len(symbols) - len(text))
+    if unused is None or BASE32_ALPHABET.index(text[-1]) & ((1 << unused) - 1):
+        return 0
+    return len(text) * 5 // 8
+
+
+def _encoded(data: bytes) -> tuple[str, int, bytes] | None:
+    """Recognise content that is hex or Base32 as a whole: on one line, or in lines of one length, with or without final
+    line breaks. Returns the kind, the decoded size and the symbols.
+
+    Content that can only be a damaged or ambiguous encoding is refused. Short lines are different: a column of numbers,
+    codes or short identifiers uses the same characters, so it is decoded when that is possible and is otherwise text."""
+    body = data.rstrip(b"\r\n")
+    first_end = body.find(b"\n")
+    wrapped = first_end != -1
+    crlf = wrapped and body[first_end - 1:first_end] == b"\r"
+    first = body[:first_end - crlf] if wrapped else body
     width = len(first)
-    if not 16 <= width <= 256:
+    if not width:
         return None
-    hex_claim = all(value in _HEX for value in first)
-    base32_claim = all(value in _BASE32 for value in first) and (
-        _SIGNAL.search(first) is not None or b"=" in data[-9:])
-    if not hex_claim and not base32_claim:
+    # A usual first line that is an encoding claims the whole content.
+    claimed = wrapped and width in _USUAL_WIDTH and (
+        _HEX_LINE.fullmatch(first) is not None
+        or (_BASE32_LINE.fullmatch(first) is not None and (_SIGNAL.search(first) is not None or b"=" in body[-8:])))
+    whole_hex, whole_base32 = _HEX_TEXT.fullmatch(body) is not None, _BASE32_TEXT.fullmatch(body) is not None
+    if not whole_hex and not whole_base32:
+        if claimed:
+            raise Indeterminate("INSPECTION_MALFORMED")
         return None
-
-    size = padding = last_symbol = 0
-    lower = upper = False
-    start = 0
-    while start < len(data):
-        end = data.find(b"\n", start)
-        terminal = end == -1 or end == len(data) - 1
-        stop = len(data) if end == -1 else end
-        if end != -1 and (stop > start and data[stop - 1] == 13) != crlf:
-            raise Indeterminate("INSPECTION_MALFORMED")
-        if end != -1 and crlf:
-            stop -= 1
-        length = stop - start
-        if not (0 < length <= width if terminal else length == width):
-            raise Indeterminate("INSPECTION_MALFORMED")
-        for index in range(start, stop):
-            value = data[index]
-            hex_claim = hex_claim and value in _HEX
-            lower |= 97 <= value <= 102
-            upper |= 65 <= value <= 70
-            if value == 61:
-                padding += 1
-            else:
-                base32_claim = base32_claim and padding == 0 and value in _BASE32
-                last_symbol = value
-            size += 1
-        if terminal:
-            break
-        start = end + 1
-
-    hex_size = size // 2 if hex_claim and size % 2 == 0 and not (lower and upper) else 0
-    unused = BASE32_PAD_BITS.get(padding)
-    base32_valid = (base32_claim and unused is not None and size % 8 == 0 and last_symbol in _BASE32
-                    and not BASE32_ALPHABET.index(last_symbol) & ((1 << unused) - 1))
-    base32_bytes = (size - padding) * 5 // 8 if base32_valid else 0
-    if hex_size and base32_bytes:
+    symbols = body.translate(None, b"\r\n")
+    if not claimed and len(symbols) < _MIN_BASE32:
+        return None
+    letters = _LETTER.search(symbols) is not None
+    base32_signal = _SIGNAL.search(symbols) is not None or symbols.endswith(b"=")
+    consistent = not wrapped and b"\r" not in body or wrapped and _consistent(body, width, crlf, body.count(b"\n"))
+    hex_size = base32_size = 0
+    if consistent:
+        if whole_hex and len(symbols) % 2 == 0 and HEX.fullmatch(symbols) and (claimed or len(symbols) >= _MIN_HEX):
+            hex_size = len(symbols) // 2
+        # Digits alone are a number list, and on wrapped lines letters alone are words.
+        if whole_base32 and (claimed or not wrapped or (letters and base32_signal)):
+            base32_size = _base32_bytes(symbols)
+            if not claimed and base32_size < MIN_DECODED_BYTES:
+                base32_size = 0
+    if hex_size and base32_size:
         raise Indeterminate("INSPECTION_INCOMPLETE")
-    if not hex_size and not base32_bytes:
+    if hex_size or base32_size:
+        return ("hex", hex_size, symbols) if hex_size else ("base32", base32_size, symbols)
+    damaged_hex = whole_hex and letters and len(symbols) >= _MIN_HEX and re.search(rb"[0-9]", symbols) is not None
+    damaged_base32 = (whole_base32 and letters and base32_signal and len(symbols) - len(symbols.rstrip(b"=")) <= 8
+                      and len(symbols.rstrip(b"=")) >= _MIN_BASE32 - 6)
+    if claimed or ((not wrapped or width > _USUAL_WIDTH[-1]) and (damaged_hex or damaged_base32)):
         raise Indeterminate("INSPECTION_MALFORMED")
-    return ("wrapped-hex", hex_size) if hex_size else ("wrapped-base32", base32_bytes)
+    return None
 
 
 def _encoding(data: bytes) -> str | None:
@@ -119,19 +138,12 @@ def derive_text(inspection: Inspection, parent: ContentView) -> ContentView | No
 
         return inspection.derive(parent, f"rs-{encoding}-v1", 0, length // 2 * 3, utf8, exact_size=False)
 
-    first_end = data.find(b"\n")
-    wrapped = _wrapped(data, first_end) if first_end != -1 else None
-    if wrapped is not None:
-        name, size = wrapped
-        decode = unhexlify if name == "wrapped-hex" else b32decode
-        return inspection.derive(parent, f"rs-{name}-v1", 0, size,
-                                 lambda _: decode(data.translate(None, b"\r\n")))
-    if len(data) >= 40 and first_end == -1:
-        hex_size = len(data) // 2 if len(data) >= 48 and len(data) % 2 == 0 and HEX.fullmatch(data) else 0
-        b32_size = base32_size(data)
-        if bool(hex_size) != bool(b32_size):
-            name, size, decode = ("hex", hex_size, unhexlify) if hex_size else ("base32", b32_size, b32decode)
-            return inspection.derive(parent, f"rs-{name}-v1", 0, size, lambda _: decode(data))
+    encoded = _encoded(data)
+    if encoded is not None:
+        kind, size, symbols = encoded
+        decode = unhexlify if kind == "hex" else b32decode
+        name = f"wrapped-{kind}" if b"\n" in data.rstrip(b"\r\n") else kind
+        return inspection.derive(parent, f"rs-{name}-v1", 0, size, lambda _: decode(symbols))
 
     pairs = data.count(b"\r\n")
     if pairs and _valid_utf8(data):

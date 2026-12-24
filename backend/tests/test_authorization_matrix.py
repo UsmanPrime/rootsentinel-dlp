@@ -46,6 +46,7 @@ ACCESS = {
     ("get", "/api/v1/detection/profiles"): ANY,
     ("get", "/api/v1/policies/active"): ANY,
     ("get", "/api/v1/policies/history"): PRIVILEGED,
+    ("get", "/api/v1/policies/options"): ADMIN_ONLY,
     ("post", "/api/v1/policies"): ADMIN_ONLY,
     ("post", "/api/v1/scans"): ANY,
     ("get", "/api/v1/scans"): ANY,
