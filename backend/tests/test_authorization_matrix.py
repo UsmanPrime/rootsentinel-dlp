@@ -37,6 +37,7 @@ ACCESS = {
     ("get", "/api/v1/assets/{asset_id}/versions"): PRIVILEGED,
     ("post", "/api/v1/assets/{asset_id}/versions"): ADMIN_ONLY,
     ("post", "/api/v1/assets/{asset_id}/profiles"): ADMIN_ONLY,
+    ("post", "/api/v1/assets/{asset_id}/profiles/python"): ADMIN_ONLY,
     ("get", "/api/v1/assets/{asset_id}/versions/{version_id}"): PRIVILEGED,
     ("post", "/api/v1/assets/{asset_id}/retire"): ADMIN_ONLY,
     ("get", "/api/v1/assets/{asset_id}/versions/{version_id}/proofs/{index}"): PRIVILEGED,
@@ -184,6 +185,7 @@ def call(client, method, path, ids, fresh_transfer=None):
         ("post", "/api/v1/assets"): {"content": b"matrix asset " + uuid4().bytes, "headers": OCTET, "params": {"label": "M" + uuid4().hex[:8]}},
         ("post", "/api/v1/assets/{asset_id}/versions"): {"content": PROTECTED, "headers": OCTET, "params": {"expected_version": 1}},
         ("post", "/api/v1/assets/{asset_id}/profiles"): {"content": PROTECTED, "headers": OCTET, "params": {"expected_version": 999}},
+        ("post", "/api/v1/assets/{asset_id}/profiles/python"): {"content": PROTECTED, "headers": OCTET, "params": {"expected_version": 999}},
         ("post", "/api/v1/integrity/verify"): {"json": {"asset_id": ids["asset_id"], "version_id": ids["version_id"], "proof": {}}},
         ("post", "/api/v1/policies"): {"json": {"threshold": 1024, "block_enabled": True, "expected_version": str(uuid4())}},
         ("post", "/api/v1/scans"): {"content": BENIGN, "headers": OCTET},
@@ -218,6 +220,8 @@ def test_authorization_matrix(world, method, path):
             assert response.status_code == 503 and code == "RECEIPT_UNAVAILABLE", (role, path, code)
         elif role in ALLOWED[rule]:
             assert response.status_code not in {401, 403} and response.status_code < 500, (role, method, path, response.status_code, code)
+            if path == "/api/v1/assets/{asset_id}/profiles/python":
+                assert response.status_code == 409 and code == "ENTERPRISE_POLICY_DISABLED"
             if rule == OWNER:
                 assert response.status_code == 200 and response.content == BENIGN
         elif rule == OWNER:

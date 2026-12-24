@@ -1,4 +1,4 @@
-"""Opt-in inspection contract for future policies. No registered policy uses it yet."""
+"""Bounded inspection contract for opt-in policies."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -103,9 +103,14 @@ class Inspection:
         """Reserve candidate objects, parser or matcher work, and evidence items before processing."""
         self._reserve(objects=objects, work=work, evidence=evidence)
 
+    def remaining(self, dimension: str) -> int:
+        self.require_valid()
+        return self._remaining[dimension]
+
     def derive(self, parent: ContentView, transform_id: str, ordinal: int, size: int,
-               produce: Callable[[int], bytes], *, parent_span: tuple[int, int] | None = None) -> ContentView:
-        """Reserve output bytes before asking the extractor for at most the declared size."""
+               produce: Callable[[int], bytes], *, parent_span: tuple[int, int] | None = None,
+               exact_size: bool = True) -> ContentView:
+        """Reserve the exact size or a conservative upper bound before running the producer."""
         source = parent.provenance
         if (self._views.get(source.id) is not parent or not isinstance(transform_id, str)
                 or not TRANSFORM_ID.fullmatch(transform_id)
@@ -124,8 +129,9 @@ class Inspection:
         self._occurrences.add(occurrence)
         data = produce(size)
         self.require_valid()
-        if type(data) is not bytes or len(data) != size:
+        if type(data) is not bytes or len(data) > size or (exact_size and len(data) != size):
             self._refuse(InspectionStatus.INCOMPLETE)
+        self._remaining["derived_bytes"] += size - len(data)
         view = _view(data, parent=source, transform_id=transform_id, ordinal=ordinal, parent_span=parent_span)
         self._views[view.provenance.id] = view
         return view

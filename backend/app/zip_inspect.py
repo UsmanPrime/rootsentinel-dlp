@@ -64,7 +64,7 @@ def check_extra(data, start, stop):
             raise Indeterminate("ZIP_UNSUPPORTED")
 
 
-def checked_name(raw, flags, attrs):
+def checked_name(raw, flags, attrs, *, allow_nested=False):
     try:
         name = raw.decode("utf-8" if flags & 0x800 else "cp437")
     except UnicodeDecodeError:
@@ -77,12 +77,12 @@ def checked_name(raw, flags, attrs):
         raise Indeterminate("ZIP_UNSAFE_ENTRY")
     if mode not in (0, 0x4000 if directory else 0x8000) or attrs & 0x400 or (attrs & 0x10 and not directory):
         raise Indeterminate("ZIP_UNSAFE_ENTRY")
-    if not directory and PurePosixPath(path).suffix.lower() in ARCHIVE_SUFFIXES:
+    if not allow_nested and not directory and PurePosixPath(path).suffix.lower() in ARCHIVE_SUFFIXES:
         raise Indeterminate("ZIP_UNSAFE_ENTRY")
     return name
 
 
-def directory(data, budget):
+def directory(data, budget, *, allow_nested=False):
     if len(data) > MAX_ARCHIVE_BYTES:
         raise Indeterminate("ZIP_LIMIT")
     end = end_record(data)
@@ -109,11 +109,13 @@ def directory(data, budget):
         if magic != ZIP_MAGICS[1] or position > directory_end:
             raise Indeterminate("ZIP_INVALID")
         permitted = 0x800 | (0x6 if method == 8 else 0)
+        if allow_nested and flags & 0x41:
+            raise Indeterminate("INSPECTION_ENCRYPTED")
         if method not in (0, 8) or flags & ~permitted or entry_disk or version >= 45:
             raise Indeterminate("ZIP_UNSUPPORTED")
         check_extra(data, extra_start, extra_start + extra_size)
         raw_name = data[name_start:extra_start]
-        name = checked_name(raw_name, flags, attrs)
+        name = checked_name(raw_name, flags, attrs, allow_nested=allow_nested)
         key = name.rstrip("/").casefold()
         if key in names:
             raise Indeterminate("ZIP_UNSAFE_ENTRY")
@@ -173,19 +175,24 @@ def chunks(data, member):
         raise Indeterminate("ZIP_INVALID")
 
 
+def member_payload(data, member):
+    payload, checksum = bytearray(), 0
+    try:
+        for chunk in chunks(data, member):
+            if len(payload) + len(chunk) > member.size:
+                raise Indeterminate("ZIP_INVALID")
+            payload.extend(chunk)
+            checksum = zlib.crc32(chunk, checksum)
+    except zlib.error:
+        raise Indeterminate("ZIP_INVALID") from None
+    if len(payload) != member.size or checksum != member.checksum:
+        raise Indeterminate("ZIP_INVALID")
+    return payload
+
+
 def entries(data, budget):
     for member in directory(data, budget):
-        payload, checksum = bytearray(), 0
-        try:
-            for chunk in chunks(data, member):
-                if len(payload) + len(chunk) > member.size:
-                    raise Indeterminate("ZIP_INVALID")
-                payload.extend(chunk)
-                checksum = zlib.crc32(chunk, checksum)
-        except zlib.error:
-            raise Indeterminate("ZIP_INVALID") from None
-        if len(payload) != member.size or checksum != member.checksum:
-            raise Indeterminate("ZIP_INVALID")
+        payload = member_payload(data, member)
         if recognized(payload) or payload.startswith(ARCHIVE_MAGICS) or payload[257:263] in (b"ustar\x00", b"ustar "):
             raise Indeterminate("ZIP_UNSAFE_ENTRY")
         if not member.name.endswith("/") and payload:

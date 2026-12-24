@@ -33,6 +33,9 @@ export function Evidence({ scan }: { scan: ScanView }) {
   const transformed = (scan.detection.profiles ?? []).filter(
     (profile) => profile.transform,
   );
+  const inspected = (scan.detection.profiles ?? []).filter(
+    (profile) => profile.view,
+  );
   // Present only when the policy that judged this scan evaluated the content-defined profile.
   const content = profileEvidence(scan).find(
     (profile) => profile.profile_id === CDC_PROFILE,
@@ -155,6 +158,39 @@ export function Evidence({ scan }: { scan: ScanView }) {
                   `${entry.transform.member_index + 1} `}
                 · {bytes(entry.transform!.transformed_size)} ·{" "}
                 {entry.profile_id} · {entry.matches.length} matches
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {inspected.length > 0 && (
+        <>
+          <h3>Enterprise inspection matches</h3>
+          <p className="tiny muted">Byte ranges are relative to each view.</p>
+          <ul className="profile-list">
+            {inspected.map((entry) => (
+              <li key={`${entry.view!.id}:${entry.profile_id}`}>
+                <code>{entry.view!.transform_id ?? "Original upload"}</code> ·
+                depth {entry.view!.depth} · {bytes(entry.view!.size)} ·{" "}
+                {entry.profile_id}
+                <ul>
+                  {entry.matches.slice(0, 4).map((match) => (
+                    <li key={match.version_id}>
+                      {entry.profile_id.startsWith("rs-canary-")
+                        ? "Canary"
+                        : "Protected reference"}{" "}
+                      <code>{short(match.asset_id)}</code>
+                      {match.source &&
+                        ` · ${match.source.matched_tokens}/${match.source.total_tokens} tokens · ${match.source.structural_matches} structural matches`}
+                      {match.intervals.slice(0, 4).map(([start, end]) => (
+                        <span key={`${start}:${end}`}>
+                          {" "}
+                          [{start}, {end})
+                        </span>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
               </li>
             ))}
           </ul>

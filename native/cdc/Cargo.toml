@@ -1,0 +1,12 @@
+[package]
+name = "rootsentinel-cdc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "_rootsentinel_cdc"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "=0.27.2", features = ["extension-module"] }

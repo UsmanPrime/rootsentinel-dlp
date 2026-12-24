@@ -1,7 +1,7 @@
 """Persistence types only. Response schemas live in schemas.py."""
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base, UTCDateTime, now, uid
@@ -153,6 +153,25 @@ class AssetWinnowingDigest(Base):
     __table_args__ = (
         Index("ix_winnowing_match", "digest", "version_id"),
         CheckConstraint("length(digest) = 64", name="ck_winnowing_digest"),
+    )
+
+
+class AssetSourceProfile(Base):
+    __tablename__ = "asset_source_profiles"
+    version_id: Mapped[str] = mapped_column(ForeignKey("asset_versions.id"), primary_key=True)
+    profile_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+class AssetSourceDigest(Base):
+    __tablename__ = "asset_source_digests"
+    version_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    profile_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    __table_args__ = (
+        ForeignKeyConstraint(("version_id", "profile_id"), ("asset_source_profiles.version_id", "asset_source_profiles.profile_id")),
+        Index("ix_source_digest_lookup", "profile_id", "kind", "digest", "version_id"),
+        CheckConstraint("kind IN ('token','structure') AND length(digest) = 64", name="ck_source_digest"),
     )
 
 

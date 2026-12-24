@@ -42,7 +42,7 @@ export function coverageShare(match: {
  */
 export function profileEvidence(scan: ScanView): ProfileEvidence[] {
   const listed = (scan.detection.profiles ?? []).filter(
-    (profile) => !profile.encoding && !profile.transform,
+    (profile) => !profile.encoding && !profile.transform && !profile.view,
   );
   if (listed.length) return listed;
   return [
@@ -65,7 +65,11 @@ export function profileEvidence(scan: ScanView): ProfileEvidence[] {
 export function canaryMatches(scan: ScanView) {
   return (
     (scan.detection.profiles ?? []).find(
-      (p) => p.profile_id === CANARY_PROFILE && !p.transform && !p.encoding,
+      (p) =>
+        p.profile_id === CANARY_PROFILE &&
+        !p.transform &&
+        !p.encoding &&
+        !p.view,
     )?.matches ?? []
   );
 }

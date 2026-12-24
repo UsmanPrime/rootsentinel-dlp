@@ -37,9 +37,9 @@ from .scans import get_scan, needs_winnowing, predecode, run_scan
 from .schemas import (
     AssetPage, AssetView, AuthView, ErrorView, IntegrityInput, IntegrityView, Label,
     LoginInput, PolicyInput, PolicyPage, PolicyView, ProfileView, ProofView, ScanPage, ScanSummary,
-    ScanView, UserView, VersionView, VersionSummary,
+    ScanView, SourceBackfillView, UserView, VersionView, VersionSummary,
 )
-from . import profiles, winnowing_eval
+from . import profiles, source_fingerprints, source_registry, winnowing_eval
 from .settings import Settings
 from .transfers import Gateway
 from .gateway_api import install_routes
@@ -314,7 +314,10 @@ class RequestGuard:
                 await error_response("INTERNAL_ERROR", 503)(scope, receive, secured_send)
 
 
-def create_app(settings: Settings | None = None):
+def create_app(settings: Settings | None = None, *, cdc_backend="python"):
+    from .crypto.cdc_native import use_backend, validate_backend
+
+    validate_backend(cdc_backend)
     settings = settings or Settings.from_environment()
     settings.prepare_storage()
     db = Database(settings.database_url)
@@ -397,6 +400,11 @@ def create_app(settings: Settings | None = None):
     app.state.gateway, app.state.visitors, app.state.feed = gateway, visitors, hub
     app.state.intake_slots = anyio.CapacityLimiter(2)
     app.add_middleware(RequestGuard, settings=settings)
+
+    @app.middleware("http")
+    async def select_cdc(request, call_next):
+        with use_backend(cdc_backend):
+            return await call_next(request)
 
     @app.exception_handler(DomainError)
     async def domain_error(_, exc):
@@ -570,6 +578,23 @@ def create_app(settings: Settings | None = None):
                 return version_view(s, str(asset_id), version_id)
         return await intake(request, action, actor, memory_only=True)
 
+    @app.post("/api/v1/assets/{asset_id}/profiles/python", response_model=SourceBackfillView, openapi_extra=RAW_BODY)
+    async def backfill_python_source(asset_id: UUID, request: Request, actor: Actor,
+                                     expected_version: Annotated[int, Query(ge=1)]):
+        actor.require("ADMIN")
+        if not settings.enterprise_detection_enabled:
+            raise DomainError("ENTERPRISE_POLICY_DISABLED", 409)
+
+        def action(snapshot):
+            with db.transaction() as s:
+                version, revision, added = source_registry.backfill(s, actor, str(asset_id), expected_version, snapshot.data)
+                if added:
+                    gateway.audit.append(s, "ASSET_PROFILE_ADDED", actor.id, str(asset_id), registry_revision=revision)
+                return SourceBackfillView(profile_id=source_fingerprints.PROFILE_ID, version_id=version,
+                                          registry_revision=revision, added=added)
+
+        return await intake(request, action, actor, memory_only=True)
+
     @app.get("/api/v1/assets/{asset_id}", response_model=AssetView)
     def asset(asset_id: UUID, actor: Actor):
         actor.require("ADMIN", "ANALYST")
@@ -639,7 +664,7 @@ def create_app(settings: Settings | None = None):
     @app.post("/api/v1/policies", response_model=PolicyView, status_code=201)
     def update_policy(body: PolicyInput, actor: Actor):
         with db.transaction() as s:
-            result = change_policy(s, actor, body)
+            result = change_policy(s, actor, body, enterprise_enabled=settings.enterprise_detection_enabled)
             gateway.audit.append(s, "POLICY_CHANGED", actor.id, result.id, policy_id=result.id)
             return result
 
@@ -660,7 +685,8 @@ def create_app(settings: Settings | None = None):
                             if actor.role == "VISITOR":
                                 lock_state(s)
                                 visitors.consume_submission(s, actor, audited=False)
-                            return run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared)
+                            return run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared,
+                                            enterprise_enabled=settings.enterprise_detection_enabled)
                     except winnowing_eval.PreparationRequired:
                         if attempt:
                             raise DomainError("POLICY_UNAVAILABLE", 503) from None
