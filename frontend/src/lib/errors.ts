@@ -127,6 +127,22 @@ export const reasonText: Record<string, string> = {
     "The ZIP uses an unsupported method or structure. Release is unavailable.",
   ZIP_UNSAFE_ENTRY:
     "The ZIP contains an unsafe or nested entry. Release is unavailable.",
+  INSPECTION_EXACT_PROTECTED_FILE:
+    "One inspected view exactly matches registered protected bytes.",
+  INSPECTION_MALFORMED:
+    "A recognized transformation or archive is malformed. Release is unavailable.",
+  INSPECTION_INCOMPLETE:
+    "Required inspection could not resolve the input. Release is unavailable.",
+  INSPECTION_EXHAUSTED:
+    "Required inspection reached its resource limit. Release is unavailable.",
+  INSPECTION_UNSUPPORTED:
+    "This format or archive member requires unsupported inspection. Release is unavailable.",
+  INSPECTION_ENCRYPTED:
+    "Encrypted content could not be inspected. Release is unavailable.",
+  SOURCE_FINGERPRINT_MATCH:
+    "Distinct Python fingerprints and token coverage met the policy thresholds for a protected version.",
+  SOURCE_BACKFILL_REQUIRED:
+    "A current protected source version requires fingerprint backfill. Release is unavailable.",
   RESCAN_LIMIT_EXCEEDED:
     "The base64 content was larger than the decoder's bound, so the file could not be fully checked. It is blocked, never allowed.",
   NO_QUALIFYING_MATCH:

@@ -1,5 +1,5 @@
 """Deterministic decisions, separate from matching and from future release."""
-from . import profiles, winnowing_match
+from . import profiles, source_registry, winnowing_match
 from .canaries import CANARY_ID
 from .errors import DomainError, Indeterminate
 from .models import PolicyVersion
@@ -14,7 +14,10 @@ RULE_SET_V3 = "rs-policy-v3"
 RULE_SET_V4 = "rs-policy-v4"
 RULE_SET_V5 = "rs-policy-v5"
 RULE_SET_V6 = "rs-policy-v6"
-WINNOWING_RULE_SETS = (RULE_SET_V5, RULE_SET_V6)
+RULE_SET_V7 = "rs-policy-v7"
+RULE_SET_V8 = "rs-policy-v8"
+ENTERPRISE_RULE_SETS = (RULE_SET_V7, RULE_SET_V8)
+WINNOWING_RULE_SETS = (RULE_SET_V5, RULE_SET_V6, *ENTERPRISE_RULE_SETS)
 RULE_SETS = {RULE_SET_V1: (profiles.FIXED_ID,), RULE_SET_V2: (profiles.FIXED_ID, profiles.CDC_ID),
              RULE_SET_V3: (profiles.FIXED_ID, profiles.CDC_ID), RULE_SET_V4: (profiles.FIXED_ID, profiles.CDC_ID),
              **dict.fromkeys(WINNOWING_RULE_SETS, (profiles.FIXED_ID, profiles.CDC_ID, profiles.WINNOWING_ID))}
@@ -183,12 +186,17 @@ def new_policy(s, state, previous, actor_id, *, threshold, block_enabled, rule_s
     return new
 
 
-def change_policy(s, principal, request: PolicyInput):
+def change_policy(s, principal, request: PolicyInput, *, enterprise_enabled=False):
     principal.require("ADMIN")
     state = lock_state(s)
     previous = active_policy(s, state)
     if previous.id != request.expected_version:
         raise DomainError("POLICY_VERSION_CONFLICT", 409)
+    target = request.rule_set or previous.rule_set
+    if target in ENTERPRISE_RULE_SETS and not enterprise_enabled:
+        raise DomainError("ENTERPRISE_POLICY_DISABLED", 409)
+    if target == RULE_SET_V8 and source_registry.readiness(s, state.revision).missing_version_ids:
+        raise DomainError("SOURCE_BACKFILL_REQUIRED", 409)
     return policy_view(new_policy(s, state, previous, principal.id, threshold=request.threshold,
         block_enabled=request.block_enabled, rule_set=request.rule_set, cdc_threshold=request.cdc_threshold,
         winnowing_threshold=request.winnowing_threshold))

@@ -189,6 +189,7 @@ def test_visitor_scope_and_verified_release_use_original_bytes(system, start, cr
 
 def test_existing_0009_keeps_v5_policy_and_scan_history_on_upgrade(system, client, login):
     _, db, _, cfg = system
+    command.downgrade(cfg, "0009")
     source = source_sample()
     add(system, "Asset registered before v6", source)
     use_rule_set(system, RULE_SET_V5)

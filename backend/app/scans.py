@@ -1,13 +1,15 @@
 """Persist a complete evaluation atomically; failures cannot persist ALLOW."""
+from hmac import compare_digest
+
 from sqlalchemy import select
 
-from . import canaries, profiles, transforms, winnowing_eval
+from . import canaries, enterprise_inspect, profiles, source_registry, transforms, winnowing_eval
 from .canaries import CANARY_ID
 from .crypto import fingerprint_bytes
 from .detection import detect
 from .errors import DomainError, Indeterminate
 from .models import MatchEvidence, PolicyDecision, PolicyVersion, RegistryState, ScanEvaluation
-from .policy import (DETECTORS, RULE_SET_V4, RULE_SET_V5, RULE_SET_V6, WINNOWING_RULE_SETS,
+from .policy import (DETECTORS, ENTERPRISE_RULE_SETS, RULE_SET_V4, RULE_SET_V5, RULE_SET_V6, RULE_SET_V8, WINNOWING_RULE_SETS,
                      active_policy, evaluate, policy_view, profiles_for)
 from .rescan_eval import MAX_DECODED_ENTRIES, Decoded, decode_upload, rescan_upload
 from .registry import lock_state
@@ -43,13 +45,18 @@ def _shown_decoded(legacy, winnowed, omitted):
     return shown
 
 
-def run_scan(s, principal, filename, snapshot, decoded: Decoded | None = None, *, winnowing=None):
+def run_scan(s, principal, filename, snapshot, decoded: Decoded | None = None, *, winnowing=None,
+             enterprise_enabled=False, document_extractor=None):
     principal.require("ADMIN", "ANALYST", "EMPLOYEE", "VISITOR")
     if principal.role == "VISITOR":
         s.info["synthetic_only"] = True
     fp = fingerprint_bytes(snapshot.data)
+    if snapshot.file_sha256 is not None and not compare_digest(fp.manifest.file_sha256, snapshot.file_sha256):
+        raise Indeterminate("SNAPSHOT_INTEGRITY_FAILURE")
     state = lock_state(s)
     policy = active_policy(s, state)
+    if policy.rule_set in ENTERPRISE_RULE_SETS and not enterprise_enabled:
+        raise Indeterminate("ENTERPRISE_POLICY_DISABLED")
     if principal.role == "VISITOR":
         require_consistent_seeds(s)
     use_winnowing = policy.rule_set in WINNOWING_RULE_SETS
@@ -74,7 +81,7 @@ def run_scan(s, principal, filename, snapshot, decoded: Decoded | None = None, *
             except Indeterminate as exc:
                 error = exc.code
         legacy_policy = policy_view(policy)
-        if policy.rule_set == RULE_SET_V6:
+        if policy.rule_set in (RULE_SET_V6, *ENTERPRISE_RULE_SETS):
             legacy_policy = legacy_policy.model_copy(update={"rule_set": RULE_SET_V5})
         decision = evaluate(detection, legacy_policy, rescan=rescan, winnowed=winnowed, winnowing_error=error)
         evidence = ([*winnowed[:1], *_shown_decoded(rescan.evidence, winnowed[1:], rescan.omitted)]
@@ -82,11 +89,20 @@ def run_scan(s, principal, filename, snapshot, decoded: Decoded | None = None, *
         if policy.rule_set == RULE_SET_V6 and decision.outcome == "ALLOW":
             decision, transformed_evidence = transforms.evaluate(s, snapshot.data, state.revision, legacy_policy, decision)
             evidence = [*evidence, *transformed_evidence]
+        if policy.rule_set in ENTERPRISE_RULE_SETS and decision.outcome == "ALLOW":
+            source_enabled = policy.rule_set == RULE_SET_V8
+            if source_enabled and source_registry.readiness(s, state.revision).missing_version_ids:
+                decision = DecisionView(outcome="INDETERMINATE", reason="SOURCE_BACKFILL_REQUIRED", qualifying_versions=[])
+            else:
+                decision, enterprise_evidence = enterprise_inspect.evaluate(
+                    s, snapshot.data, state.revision, legacy_policy, decision, source_enabled=source_enabled,
+                    filename=filename, document_extractor=document_extractor if principal.role != "VISITOR" else None)
+                evidence = [*evidence, *enterprise_evidence]
         detection = detection.model_copy(update={"profiles": [*detection.profiles, *evidence]})
     else:
         decision = evaluate(detection, policy_view(policy))
     additional = [e.model_dump(mode="json") for e in detection.profiles
-                  if e.profile_id != profiles.FIXED_ID or e.encoding is not None or e.transform is not None]
+                  if e.profile_id != profiles.FIXED_ID or e.encoding is not None or e.transform is not None or e.view is not None]
     scan = ScanEvaluation(actor_id=principal.id, filename=filename, snapshot_id=snapshot.id,
                           manifest=fp.manifest.to_dict(), registry_revision=state.revision, policy_id=policy.id,
                           profiles=additional or None)

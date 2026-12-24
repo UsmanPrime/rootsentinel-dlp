@@ -79,6 +79,17 @@ export type ConsistencyProofView = {
   "second": number;
 };
 
+export type ContentViewInfo = {
+  "depth": number;
+  "id": string;
+  "ordinal": (number | null);
+  "parent_id": (string | null);
+  "parent_span": ([number, number] | null);
+  "path": Array<string>;
+  "size": number;
+  "transform_id": (string | null);
+};
+
 export type Coverage = {
   "denominator": number;
   "numerator": number;
@@ -229,7 +240,7 @@ export type PolicyInput = {
   "block_enabled"?: boolean;
   "cdc_threshold"?: (number | null);
   "expected_version": string;
-  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | "rs-policy-v4" | "rs-policy-v5" | "rs-policy-v6" | null);
+  "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | "rs-policy-v4" | "rs-policy-v5" | "rs-policy-v6" | "rs-policy-v7" | "rs-policy-v8" | null);
   "threshold"?: number;
   "winnowing_threshold"?: (number | null);
 };
@@ -258,6 +269,7 @@ export type ProfileEvidence = {
   "matches": Array<ProfileMatch>;
   "profile_id": string;
   "transform"?: (TransformInfo | null);
+  "view"?: (ContentViewInfo | null);
 };
 
 export type ProfileMatch = {
@@ -267,6 +279,7 @@ export type ProfileMatch = {
   "intervals": Array<[number, number]>;
   "matched_bytes": number;
   "matched_chunks": number;
+  "source"?: (SourceMatchInfo | null);
   "version_id": string;
 };
 
@@ -331,6 +344,19 @@ export type ScanView = {
   "policy_id": string;
   "release_authorized"?: false;
   "snapshot_id": string;
+};
+
+export type SourceBackfillView = {
+  "added": boolean;
+  "profile_id": string;
+  "registry_revision": number;
+  "version_id": string;
+};
+
+export type SourceMatchInfo = {
+  "matched_tokens": number;
+  "structural_matches": number;
+  "total_tokens": number;
 };
 
 export type TransferPage = {

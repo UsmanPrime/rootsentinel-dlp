@@ -15,10 +15,11 @@ from .errors import DomainError
 from .gateway_models import AuditEvent, Incident, ReleaseAttempt, Transfer
 from .gateway_schemas import TransferView
 from .incidents import create_incident
-from .models import SessionRecord, User
+from .models import PolicyVersion, SessionRecord, User
+from .policy import ENTERPRISE_RULE_SETS
 from .registry import bound_lock_wait, is_lock_timeout, lock_state
 from .scans import get_scan, needs_winnowing, predecode, run_scan
-from .snapshots import SnapshotStore
+from .snapshots import SnapshotRef, SnapshotStore
 from .synthetic import require_consistent_seeds
 
 TRANSITIONS = {
@@ -82,7 +83,7 @@ class Gateway:
 
     def submit(self, actor, filename, snapshot, idempotency_key):
         actor.require("ADMIN", "ANALYST", "EMPLOYEE", "VISITOR")
-        digest = sha256(snapshot.data).hexdigest()
+        digest = snapshot.file_sha256 or sha256(snapshot.data).hexdigest()
         created = False
         try:
             with self.db.transaction() as s:
@@ -90,7 +91,9 @@ class Gateway:
                 lock_state(s)
                 previous = s.scalar(select(Transfer).where(Transfer.actor_id == actor.id, Transfer.idempotency_key == idempotency_key))
                 if previous:
-                    if previous.filename != filename or previous.file_sha256 != digest or previous.file_size != len(snapshot.data):
+                    actual_digest = sha256(snapshot.data).hexdigest() if snapshot.file_sha256 is not None else digest
+                    if (actual_digest != digest or previous.filename != filename or previous.file_sha256 != digest
+                            or previous.file_size != len(snapshot.data)):
                         raise DomainError("IDEMPOTENCY_CONFLICT", 409)
                     return self.view(s, actor, previous.id)
                 if actor.role == "VISITOR":
@@ -149,7 +152,11 @@ class Gateway:
             t = self.owned(s, actor, identifier)
             if t.state != "SCANNING":
                 raise DomainError("TRANSFER_TRANSITION_DENIED", 409)
-            scan = run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared)
+            scan = run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared,
+                            enterprise_enabled=self.settings.enterprise_detection_enabled)
+            if (scan.detection.manifest.file_size != t.file_size
+                    or not hmac.compare_digest(scan.detection.manifest.file_sha256, t.file_sha256)):
+                raise DomainError("SNAPSHOT_INTEGRITY_FAILURE", 503)
             t.scan_id = scan.id
             target = {"ALLOW": "ALLOWED", "BLOCK": "BLOCKED"}.get(scan.decision.outcome, "ERROR")
             transition(t, target, scan.decision.reason)
@@ -160,7 +167,7 @@ class Gateway:
                 digest=t.file_sha256, size=t.file_size, state=target,
                 expires=t.expires_at.isoformat(timespec="microseconds").replace("+00:00", "Z"))
             if scan.decision.reason == "CANARY_TOKEN_MATCHED" or scan.decision.reason.startswith(
-                    ("NORMALIZED_", "NORMALIZATION_", "DECODED_", "DECODING_", "ZIP_")):
+                    ("NORMALIZED_", "NORMALIZATION_", "DECODED_", "DECODING_", "ZIP_", "INSPECTION_", "SOURCE_")):
                 # The chained event records the decision reason. Match identifiers stay in the scan evidence.
                 details["reason"] = scan.decision.reason
             self.audit.append(s, "DECISION_" + target if target != "ERROR" else "TRANSFER_ERROR", actor.id, t.id, **details)
@@ -168,18 +175,22 @@ class Gateway:
                 create_incident(s, t, scan, self.audit)
             return self.view(s, actor, identifier), target
 
+    @staticmethod
+    def _require_session(s, actor):
+        # Lock user before session, matching password-reset/revocation write order.
+        # PostgreSQL row locks serialize revocation with acquisition; SQLite's
+        # registry UPDATE already holds the writer lock for this transaction.
+        user = s.scalar(select(User).where(User.id == actor.id).with_for_update())
+        session = s.scalar(select(SessionRecord).where(SessionRecord.id == actor.session_id).with_for_update())
+        if not session or session.user_id != actor.id or session.revoked_at or session.expires_at <= now() or not user or not user.enabled:
+            raise DomainError("AUTHENTICATION_REQUIRED", 401)
+
     def release(self, actor, identifier):
         failure, data, snapshot_id = None, None, None
         with self.db.transaction() as s:
             state = lock_state(s)
             t = self.owned(s, actor, identifier, release=True)
-            # Lock user before session, matching password-reset/revocation write order.
-            # PostgreSQL row locks serialize revocation with acquisition; SQLite's
-            # registry UPDATE already holds the writer lock for this transaction.
-            user = s.scalar(select(User).where(User.id == actor.id).with_for_update())
-            session = s.scalar(select(SessionRecord).where(SessionRecord.id == actor.session_id).with_for_update())
-            if not session or session.user_id != actor.id or session.revoked_at or session.expires_at <= now() or not user or not user.enabled:
-                raise DomainError("AUTHENTICATION_REQUIRED", 401)
+            self._require_session(s, actor)
             # The signing key must be present, and the stored chain must agree with the latest signed tree head
             # and the tree in memory. Only the events after that head are read again (docs/audit-spec.md).
             self.audit.log.signing.seed()
@@ -198,6 +209,10 @@ class Gateway:
                 elif state.revision != scan.detection.registry_revision or state.policy_id != scan.policy_id:
                     transition(t, "STALE", "REVISIONS_CHANGED")
                     failure = DomainError("TRANSFER_STALE", 409)
+                elif (not self.settings.enterprise_detection_enabled
+                      and s.get(PolicyVersion, state.policy_id).rule_set in ENTERPRISE_RULE_SETS):
+                    transition(t, "ERROR", "ENTERPRISE_POLICY_DISABLED")
+                    failure = DomainError("TRANSFER_NOT_ALLOWED", 409)
                 else:
                     try:
                         # Bind persisted decision metadata to a verified audit event.
@@ -207,10 +222,11 @@ class Gateway:
                             "digest": t.file_sha256, "size": t.file_size, "state": "ALLOWED", "expires": t.expires_at.isoformat(timespec="microseconds").replace("+00:00", "Z")}
                         if len(decisions) != 1 or decisions[0]["details"] != expected or decisions[0]["actor_id"] != actor.id:
                             raise DomainError("DECISION_INTEGRITY_FAILURE", 503)
-                        data = self.store.capture(t.snapshot_id)
                         m = scan.detection.manifest
-                        if len(data) != t.file_size or len(data) != m.file_size or not hmac.compare_digest(sha256(data).hexdigest(), t.file_sha256) or not hmac.compare_digest(t.file_sha256, m.file_sha256):
+                        if t.file_size != m.file_size or not hmac.compare_digest(t.file_sha256, m.file_sha256):
                             raise DomainError("SNAPSHOT_INTEGRITY_FAILURE", 503)
+                        reference = SnapshotRef(t.snapshot_id, t.file_size, t.file_sha256)
+                        data = reference.verify(self.store.capture(reference.id))
                     except (OSError, ValueError, DomainError):
                         data = None
                         transition(t, "ERROR", "SNAPSHOT_OR_DECISION_INVALID")

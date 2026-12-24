@@ -90,6 +90,7 @@ class Settings:
     visitor_scans_per_session: int = 3
     visitor_upload_bytes: int = 65536
     visitor_audit_ceiling: int = 14000
+    enterprise_detection_enabled: bool = False
 
     @property
     def visitor_upload_limit(self) -> int:
@@ -181,6 +182,7 @@ class Settings:
             visitor_scans_per_session=_integer("ROOTSENTINEL_VISITOR_SCANS_PER_SESSION", 3),
             visitor_upload_bytes=_integer("ROOTSENTINEL_VISITOR_UPLOAD_BYTES", 65536),
             visitor_audit_ceiling=_integer("ROOTSENTINEL_VISITOR_AUDIT_CEILING", 14000),
+            enterprise_detection_enabled=os.environ.get("ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED") == "true",
             transparency_key_file=Path(os.environ["ROOTSENTINEL_TRANSPARENCY_KEY_FILE"]) if os.environ.get("ROOTSENTINEL_TRANSPARENCY_KEY_FILE") else None,
         )
 
