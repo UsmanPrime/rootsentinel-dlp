@@ -6,6 +6,8 @@ opened, such as an archive or UTF-16 text, becomes a view and goes through the w
 piece: it is matched by its bytes and has no view of its own, so that the identifiers and hashes of ordinary files, which
 use the same characters, do not use up the object budget.
 
+Hexadecimal and Base32 values inside other text are pieces too. They are opened only from 256 bytes on.
+
 The results of the rs-policy-v4 step are used again for the original upload. A second search of a large log would take
 longer than an inspection may.
 """
@@ -15,6 +17,7 @@ from itertools import count
 import re
 
 from .content_views import _view
+from .encoded_runs import encoded_runs, has_runs
 from .enterprise_archives import archive_kind
 from .enterprise_text import _COMBINING_UTF8, _encoded, _encoding, _valid_utf8
 from .errors import Indeterminate
@@ -23,6 +26,7 @@ from .zip_inspect import ARCHIVE_MAGICS, END_MAGIC, ZIP_MAGICS
 
 
 TRANSFORM = "rs-base64-v1"
+RUN_TRANSFORMS = {"hex": "rs-hex-run-v1", "base32": "rs-base32-run-v1"}
 _ONE_CASE_HEX = re.compile(rb"[0-9a-f]+|[0-9A-F]+")
 _READABLE = (b"%PDF-", b"\x89PNG\r\n\x1a\n")
 _GZIP, _BOMS = b"\x1f\x8b", (b"\xff\xfe", b"\xfe\xff")
@@ -79,16 +83,16 @@ def _opens(data, text):
 
 class Piece:
     """One decoded result. Its place in the lineage is worked out only when something needs it."""
-    __slots__ = ("parent", "ordinal", "span", "data", "_known", "_registered")
+    __slots__ = ("parent", "ordinal", "span", "data", "transform", "_known", "_registered")
 
-    def __init__(self, parent, ordinal, span, data):
-        self.parent, self.ordinal, self.span, self.data = parent, ordinal, span, data
+    def __init__(self, parent, ordinal, span, data, transform=TRANSFORM):
+        self.parent, self.ordinal, self.span, self.data, self.transform = parent, ordinal, span, data, transform
         self._known, self._registered = None, False
 
     @property
     def view(self):
         if self._known is None:
-            self._known = _view(self.data, parent=self.parent.view.provenance, transform_id=TRANSFORM, ordinal=self.ordinal,
+            self._known = _view(self.data, parent=self.parent.view.provenance, transform_id=self.transform, ordinal=self.ordinal,
                                 parent_span=self.span)
         return self._known
 
@@ -96,7 +100,7 @@ class Piece:
         """The registered view, with the views that lead to it. The ledger is charged here."""
         if not self._registered:
             parent = self.parent.open(inspection)
-            self._known = inspection.derive(parent, TRANSFORM, self.ordinal, len(self.data), lambda _: self.data,
+            self._known = inspection.derive(parent, self.transform, self.ordinal, len(self.data), lambda _: self.data,
                                             parent_span=self.span)
             self._registered = True
         return self._known
@@ -123,7 +127,7 @@ def reusable(segments, wanted=lambda data: False):
             picked.append((segment.index, True))
         elif text and wanted(data):
             picked.append((segment.index, True))
-        elif text and segment.depth == MAX_DEPTH and len(data) >= MIN_RUN and find_runs(data):
+        elif text and len(data) >= MIN_RUN and ((segment.depth == MAX_DEPTH and find_runs(data)) or has_runs(data)):
             picked.append((segment.index, False))
         else:
             continue
@@ -176,8 +180,44 @@ class EncodedContent:
                 inside.add(index)
                 opened.append(pieces[index].open(inspection))
             else:
-                self._search(inspection, pieces[index], segments[index].data, segments[index].depth, opened)
+                segment = segments[index]
+                if segment.depth == MAX_DEPTH:
+                    self._search(inspection, pieces[index], segment.data, segment.depth, opened)
+                self._values(inspection, pieces[index], segment.data, segment.depth, opened)
         return opened
+
+    def values(self, inspection, view, child=None):
+        """The hexadecimal and Base32 values inside a view. ``child`` is the view of the same content decoded as a whole."""
+        if child is not None:
+            self.seen.add(child.provenance.sha256)
+        opened = []
+        self._values(inspection, _Registered(view), view.data, view.provenance.depth, opened)
+        return opened
+
+    def _values(self, inspection, parent, data, depth, opened):
+        inspection.charge(work=len(data))
+        for number, (name, span, decoded) in enumerate(encoded_runs(data)):
+            if number % 128 == 0:
+                self.check_time()
+            digest = sha256(decoded).hexdigest()
+            if digest in self.seen:
+                continue
+            self.seen.add(digest)
+            inspection.charge(work=2 * len(decoded))
+            piece = Piece(parent, number, span, decoded, RUN_TRANSFORMS[name])
+            text = _text(decoded)
+            if (len(decoded) >= SHORT and _opens(decoded, text)) or (text and self.wanted(decoded)):
+                opened.append(piece.open(inspection))
+                continue
+            if len(decoded) >= SHORT and is_opaque_picture(decoded):
+                self.pictures.add(digest)
+            self.pieces[digest] = piece
+            if text and len(decoded) >= MIN_RUN:
+                self._inside(inspection, piece, decoded, depth + 1, opened)
+
+    def _inside(self, inspection, piece, data, depth, opened):
+        self._search(inspection, piece, data, depth, opened)
+        self._values(inspection, piece, data, depth, opened)
 
     def _search(self, inspection, parent, data, depth, opened):
         inspection.charge(work=len(data))
@@ -206,4 +246,4 @@ class EncodedContent:
                 inspection.charge(work=4 * len(decoded), derived_bytes=len(decoded))
                 self.pieces[digest] = piece
                 if text and len(decoded) >= MIN_RUN:
-                    self._search(inspection, piece, decoded, depth + 1, opened)
+                    self._inside(inspection, piece, decoded, depth + 1, opened)

@@ -1,6 +1,7 @@
 """Smaller limits of the additional detection: deep source, ordinary words, parser containers, audit reasons and downgrade."""
 from pathlib import Path
 import subprocess
+import time
 from types import SimpleNamespace
 
 from alembic import command
@@ -55,6 +56,14 @@ def test_a_single_renamed_function_is_still_compared(system, enterprise_client):
 def test_the_search_for_source_takes_one_pass():
     for data in (b"if " + b":#" * 200_000, b"def " * 100_000, b" " * 400_000, b"x." * 200_000, b"\n ".join([b"a:"] * 100_000)):
         source_fingerprints.looks_like_python(b"class A:\n" + data)
+
+
+def test_many_brackets_do_not_slow_the_search_for_source():
+    data = b"class A:\n" + (b")" * 480 + b" word\n") * 2100
+    started = time.perf_counter()
+    assert not source_fingerprints.looks_like_python(data)
+    assert time.perf_counter() - started < 0.5
+    assert source_fingerprints.looks_like_python(b"def f(a, b=(1, 2)): return a\n" + b")" * 480)
 
 
 def test_a_parser_image_name_cannot_start_like_an_option():

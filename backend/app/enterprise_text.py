@@ -2,7 +2,7 @@
 
 from base64 import b32decode
 from binascii import unhexlify
-from codecs import BOM_UTF16_BE, BOM_UTF16_LE, getincrementaldecoder
+from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE, getincrementaldecoder
 import re
 from unicodedata import normalize
 
@@ -13,13 +13,22 @@ from .transforms import BASE32_ALPHABET, BASE32_PAD_BITS, HEX, MIN_DECODED_BYTES
 
 _HEX_TEXT = re.compile(rb"[0-9A-Fa-f\r\n]+")
 _BASE32_TEXT = re.compile(rb"[A-Z2-7\r\n]++[=\r\n]*+")
+_LOWER_BASE32_TEXT = re.compile(rb"[a-z2-7\r\n]++[=\r\n]*+")
+_SYMBOLS = re.compile(rb"[0-9A-Za-z]++[=]*+[ \t]*+(?:[\r\n]|\Z)")
+_BLANKS = b" \t\r\n\x0b\x0c"
+_LINE_BLANKS = re.compile(rb"(?<![ \t])[ \t]++(?=\r?\n)|(?<=\n)[ \t]++")
 _HEX_LINE = re.compile(rb"[0-9A-Fa-f]+")
 _BASE32_LINE = re.compile(rb"[A-Z2-7]+")
 _BASE32_BODY = re.compile(rb"[A-Z2-7]+={0,6}")
 _SIGNAL = re.compile(rb"[2-7]")
 _LETTER = re.compile(rb"[A-Za-z]")
+_HEX_RUN = re.compile(rb"[0-9A-Fa-f]{16,}+")
+_BASE32_RUN = re.compile(rb"[A-Z2-7=]{16,}+")
+_PADDED_LINE = re.compile(rb"[A-Z2-7=]+")
 _USUAL_WIDTH = range(16, 257)  # the line lengths of ordinary tools
 _MIN_HEX, _MIN_BASE32 = 2 * MIN_DECODED_BYTES, 40
+_SHORT_VALUE = 128  # Base32 of up to 80 bytes
+_ONE_HASH = 64  # the characters of a SHA-256 value
 _COMBINING_UTF8 = re.compile(rb"(?:\xcc[\x80-\xbf]|\xcd[\x80-\xaf])")
 _SAMPLE = 128
 
@@ -33,22 +42,44 @@ def _consistent(body: bytes, width: int, crlf: bool, breaks: int) -> bool:
 
 
 def _base32_bytes(symbols: bytes) -> int:
-    if len(symbols) % 8 or _BASE32_BODY.fullmatch(symbols) is None:
+    """The decoded size. A short value is accepted without its padding as well, because it is often written that way."""
+    if _BASE32_BODY.fullmatch(symbols) is None:
         return 0
     text = symbols.rstrip(b"=")
-    unused = BASE32_PAD_BITS.get(len(symbols) - len(text))
+    padding = -len(text) % 8
+    if len(symbols) - len(text) != padding and (len(symbols) != len(text) or len(text) > _SHORT_VALUE):
+        return 0
+    unused = BASE32_PAD_BITS.get(padding)
     if unused is None or BASE32_ALPHABET.index(text[-1]) & ((1 << unused) - 1):
         return 0
     return len(text) * 5 // 8
 
 
+def _claims(body: bytes, line: re.Pattern, width: int) -> bool:
+    """Most of the content is encoded, or most lines look like the first one. One hash or number above text claims nothing."""
+    runs = _HEX_RUN if line is _HEX_LINE else _BASE32_RUN
+    encoded = sum(map(len, runs.findall(body)))
+    if encoded > _ONE_HASH and encoded * 2 > len(body) - body.count(b"\n") - body.count(b"\r"):
+        return True
+    lines = [part for part in body.split(b"\n") if part.strip()]
+    same = sum(len(part.rstrip(b"\r")) == width and line.fullmatch(part.rstrip(b"\r")) is not None for part in lines)
+    return same * 2 > len(lines)
+
+
 def _encoded(data: bytes) -> tuple[str, int, bytes] | None:
-    """Recognise content that is hex or Base32 as a whole: on one line, or in lines of one length, with or without final
-    line breaks. Returns the kind, the decoded size and the symbols.
+    """Recognise content that is hex or Base32 as a whole: on one line, or in lines of one length. A UTF-8 byte order mark
+    and blanks around the content or around a line do not matter. Hex in lines of a usual length may change that length, as
+    a list of hashes does. Returns the name of the view, the decoded size and the symbols.
 
     Content that can only be a damaged or ambiguous encoding is refused. Short lines are different: a column of numbers,
     codes or short identifiers uses the same characters, so it is decoded when that is possible and is otherwise text."""
-    body = data.rstrip(b"\r\n")
+    body = data.removeprefix(BOM_UTF8).strip(_BLANKS)
+    if _SYMBOLS.match(body) is None:
+        return None  # most content ends here, before any work on its lines
+    if b" " in body or b"\t" in body:
+        body = _LINE_BLANKS.sub(b"", body)
+    if _LETTER.search(body) is not None and _LOWER_BASE32_TEXT.fullmatch(body) is not None and _HEX_TEXT.fullmatch(body) is None:
+        body = body.upper()
     first_end = body.find(b"\n")
     wrapped = first_end != -1
     crlf = wrapped and body[first_end - 1:first_end] == b"\r"
@@ -62,7 +93,7 @@ def _encoded(data: bytes) -> tuple[str, int, bytes] | None:
         or (_BASE32_LINE.fullmatch(first) is not None and (_SIGNAL.search(first) is not None or b"=" in body[-8:])))
     whole_hex, whole_base32 = _HEX_TEXT.fullmatch(body) is not None, _BASE32_TEXT.fullmatch(body) is not None
     if not whole_hex and not whole_base32:
-        if claimed:
+        if claimed and _claims(body, _HEX_LINE if _HEX_LINE.fullmatch(first) else _PADDED_LINE, width):
             raise Indeterminate("INSPECTION_MALFORMED")
         return None
     symbols = body.translate(None, b"\r\n")
@@ -78,15 +109,22 @@ def _encoded(data: bytes) -> tuple[str, int, bytes] | None:
         # Digits alone are a number list, and on wrapped lines letters alone are words.
         if whole_base32 and (claimed or not wrapped or (letters and base32_signal)):
             base32_size = _base32_bytes(symbols)
-            if not claimed and base32_size < MIN_DECODED_BYTES:
-                base32_size = 0
+            if (not claimed and base32_size < MIN_DECODED_BYTES) or (hex_size and len(symbols) % 8):
+                base32_size = 0  # hexadecimal is never taken for Base32 that lacks its padding
+    elif claimed and whole_hex and len(symbols) % 2 == 0 and HEX.fullmatch(symbols):
+        hex_size, base32_size = len(symbols) // 2, 0 if len(symbols) % 8 else _base32_bytes(symbols)
     if hex_size and base32_size:
         raise Indeterminate("INSPECTION_INCOMPLETE")
     if hex_size or base32_size:
-        return ("hex", hex_size, symbols) if hex_size else ("base32", base32_size, symbols)
+        name = "wrapped-" if wrapped else ""
+        if hex_size:
+            return name + "hex", hex_size, symbols
+        return name + "base32", base32_size, symbols + b"=" * (-len(symbols) % 8)
     damaged_hex = whole_hex and letters and len(symbols) >= _MIN_HEX and re.search(rb"[0-9]", symbols) is not None
     damaged_base32 = (whole_base32 and letters and base32_signal and len(symbols) - len(symbols.rstrip(b"=")) <= 8
                       and len(symbols.rstrip(b"=")) >= _MIN_BASE32 - 6)
+    if claimed and first.isdigit() and len(symbols) < _MIN_HEX:  # a long number above a short word
+        claimed = _claims(body, _HEX_LINE, width)
     if claimed or ((not wrapped or width > _USUAL_WIDTH[-1]) and (damaged_hex or damaged_base32)):
         raise Indeterminate("INSPECTION_MALFORMED")
     return None
@@ -140,9 +178,8 @@ def derive_text(inspection: Inspection, parent: ContentView) -> ContentView | No
 
     encoded = _encoded(data)
     if encoded is not None:
-        kind, size, symbols = encoded
-        decode = unhexlify if kind == "hex" else b32decode
-        name = f"wrapped-{kind}" if b"\n" in data.rstrip(b"\r\n") else kind
+        name, size, symbols = encoded
+        decode = unhexlify if name.endswith("hex") else b32decode
         return inspection.derive(parent, f"rs-{name}-v1", 0, size, lambda _: decode(symbols))
 
     pairs = data.count(b"\r\n")

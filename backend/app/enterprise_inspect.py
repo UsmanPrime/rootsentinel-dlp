@@ -6,7 +6,7 @@ from time import monotonic
 
 from . import canaries, enterprise_archives, enterprise_text, source_fingerprints, source_registry
 from .content_views import InspectionStatus, Limits, evaluate_required
-from .enterprise_encoded import TRANSFORM as BASE64_VIEW, EncodedContent, is_opaque_picture
+from .enterprise_encoded import RUN_TRANSFORMS, TRANSFORM as BASE64_VIEW, EncodedContent, is_opaque_picture
 from .errors import Indeterminate
 from .policy import RULE_SET_V3, evaluate_v3
 from .rescan_eval import layer_view
@@ -20,8 +20,10 @@ WALL_SECONDS = 4.0
 # Every limit is shorter than the one around it: text recognition 5, parser container 6, supervisor 8, client 9, this
 # inspection 10, then the 15 s a gateway scan may hold the registry lock and the 60 s of a worker's scan process.
 DOCUMENT_WALL_SECONDS = 10.0
-LOCKED_DOCUMENT_SECONDS = 5.0  # an inspection that runs while the tenant row is locked
-REPAIRED_CANARY = re.compile(rb"RSC1-([A-Z2-7]{1,25})[ \n]([A-Z2-7]{1,25})(?![A-Z2-7])")
+LOCKED_DOCUMENT_SECONDS = 5.0  # a message that waits for its delivery and holds a delivery slot
+REPAIRED_CANARY = re.compile(rb"RSC1-([A-Z2-7]{1,25})(?:[ \n]|\r\n)([A-Z2-7]{1,25})(?![A-Z2-7])")
+_INSIDE_TEXT = {BASE64_VIEW, *RUN_TRANSFORMS.values()}
+_WHOLE = ("hex-v1", "base32-v1")
 REPAIRED_PROFILE = "rs-canary-separator-v1"
 PICTURES_PROFILE = "rs-uninspected-pictures-v1"
 
@@ -88,7 +90,7 @@ def _document_mode(data, filename):
 
 
 def _extract(inspection, check_time, filename="", document_extractor=None, *, root=None,
-             additional_transform=None, require_documents=False):
+             additional_transform=None, encoded_values=None, require_documents=False):
     root = root or inspection.root
     pending = [(root, frozenset())]
     while pending:
@@ -140,6 +142,9 @@ def _extract(inspection, check_time, filename="", document_extractor=None, *, ro
             children = () if child is None else (child,)
             if child is None and additional_transform is not None:
                 children = additional_transform(inspection, view)
+            # Content that only gets other line breaks or another character set is searched in its next form.
+            if encoded_values is not None and (child is None or child.provenance.transform_id.endswith(_WHOLE)):
+                children = (*children, *encoded_values(inspection, view, child))
         pending.extend((child, ancestors | {digest}) for child in reversed(children))
     check_time()
     return InspectionStatus.COMPLETE
@@ -239,7 +244,7 @@ def _source_evidence(s, views, filename, policy, charge, check_time):
         # The file itself has to be readable source. A value encoded inside it does not.
         inside = set()
         for view in views:
-            if view.provenance.transform_id == BASE64_VIEW or view.provenance.parent_id in inside:
+            if view.provenance.transform_id in _INSIDE_TEXT or view.provenance.parent_id in inside:
                 inside.add(view.provenance.id)
         own = [view.provenance for view in views if view.provenance.id not in inside]
         parents = {info.parent_id for info in own}
@@ -281,9 +286,11 @@ def evaluate(s, data, revision, policy, prior, *, source_enabled=False, filename
     encoded = EncodedContent(check_time, wanted_text(source_enabled), earlier)
 
     def extract(inspection):
-        status = _extract(inspection, check_time, filename, clock.extractor, additional_transform=encoded)
+        status = _extract(inspection, check_time, filename, clock.extractor, additional_transform=encoded,
+                          encoded_values=encoded.values)
         for view in encoded.reopen(inspection):
-            status = _extract(inspection, check_time, "", clock.extractor, root=view, additional_transform=encoded)
+            status = _extract(inspection, check_time, "", clock.extractor, root=view, additional_transform=encoded,
+                              encoded_values=encoded.values)
         return status
 
     def match(views, charge):

@@ -65,9 +65,28 @@ def _png_size(header):
     return size
 
 
+def _check_png_part(kind, data, colour, depth, sizes):
+    """A palette, its histogram and the transparency have a place and an exact size, so they cannot hold other content."""
+    if b"IDAT" in sizes and kind not in (b"IDAT", b"IEND", b"tIME"):
+        raise Indeterminate("DOCUMENT_MALFORMED")
+    entries = sizes.get(b"PLTE", 0) // 3
+    if kind == b"PLTE":
+        # Other colour types may only suggest a palette, which no reader shows.
+        valid = colour == 3 and b"tRNS" not in sizes and len(data) % 3 == 0 and 0 < len(data) // 3 <= 2 ** depth
+    elif kind == b"hIST":
+        valid = entries and len(data) == 2 * entries
+    elif kind == b"tRNS":
+        valid = 0 < len(data) <= entries if colour == 3 else len(data) == {0: 2, 2: 6}.get(colour)
+    else:
+        valid = kind != b"IDAT" or colour != 3 or entries
+    if not valid:
+        raise Indeterminate("DOCUMENT_MALFORMED")
+
+
 def check_png(data):
     """Account for every byte: known parts, one run of pixel data of the stated size, and nothing after the end."""
-    position, seen, previous, pixels = 8, set(), None, []
+    position, seen, previous, pixels = 8, {}, None, []
+    depth, colour = data[24], data[25]
     while previous != b"IEND":
         size, kind = int.from_bytes(data[position:position + 4], "big"), data[position + 4:position + 8]
         end = position + 12 + size
@@ -78,9 +97,10 @@ def check_png(data):
         if (size > _PNG_PARTS[kind] or (kind in seen and not kind == previous == b"IDAT") or (kind == b"IHDR") != (position == 8)
                 or zlib.crc32(data[position + 4:end - 4]) != int.from_bytes(data[end - 4:end], "big")):
             raise Indeterminate("DOCUMENT_MALFORMED")
+        _check_png_part(kind, data[position + 8:end - 4], colour, depth, seen)
         if kind == b"IDAT":
             pixels.append(data[position + 8:end - 4])
-        seen.add(kind)
+        seen[kind] = size
         previous, position = kind, end
     if position != len(data):
         raise Indeterminate("DOCUMENT_UNSUPPORTED")
