@@ -12,7 +12,7 @@ from app.errors import DomainError
 from app.tenant_release import GENESIS, ReleaseAttempt
 
 from .test_enterprise_identity import idp  # noqa: F401
-from .test_tenant_api import tenants  # noqa: F401
+from .test_tenant_api import apply_grants, tenants  # noqa: F401
 from .test_tenant_release import CONTENT, delivery  # noqa: F401
 
 
@@ -168,15 +168,25 @@ def clear_administrator_actions(db):
         assert s.execute(text("DELETE FROM enterprise_admin_actions")).rowcount
 
 
+def upgrade(system, jobs):
+    """The upgrade as the operations guide describes it: the migrations, then the grants file for the service role."""
+    command.upgrade(system[3], "head")
+    if system[1].engine.dialect.name == "postgresql":
+        with jobs.database.transaction() as s:
+            role = s.scalar(text("SELECT current_user"))
+        with system[1].transaction() as s:
+            apply_grants(system[1], s, role)
+
+
 def test_downgrade_keeps_a_short_log_usable_and_refuses_a_long_one(system, delivery, on_insert):
-    owner, _, _, scan, _, _ = delivery
+    owner, _, _, scan, _, jobs = delivery
     released(owner, scan, 2)
     # The fixture protected a file, so there is a record of it. A downgrade that would lose it is refused first.
     with pytest.raises(RuntimeError, match="Preserve the administrator actions"):
         command.downgrade(system[3], "0030")
     clear_administrator_actions(system[1])
     command.downgrade(system[3], "0028")
-    command.upgrade(system[3], "head")
+    upgrade(system, jobs)
     assert [row.frontier for row in attempts(system)] == [None, None]
     released(owner, scan, 1)
     on_insert.append(lambda row: setattr(row, "sequence", 2002))

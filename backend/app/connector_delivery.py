@@ -216,10 +216,11 @@ class ConnectorDelivery:
 
         limiter.authenticated(peer, self.tenant, authenticate)
 
-    def admit(self, connector, authorization, limiter, peer):
-        """Spend the tenant and device buckets only for the enrolled connector itself."""
+    def admit(self, connector, authorization, limiter, peer, purpose="delivery"):
+        """Spend the tenant and device buckets only for the enrolled connector itself. A receipt check has its own account
+        bucket, so asking for an outcome never uses up the deliveries."""
         self.identify(connector, authorization, limiter, peer)
-        limiter.admit_identity(account=f"delivery:{self.tenant}:{connector}", tenant=self.tenant, device=connector)
+        limiter.admit_identity(account=f"{purpose}:{self.tenant}:{connector}", tenant=self.tenant, device=connector)
 
     def redeem(self, job_id, connector, authorization, grant, expected_digest, origin=None):
         from .tenant_release import ReleaseAttempt

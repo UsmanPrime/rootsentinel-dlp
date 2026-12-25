@@ -19,11 +19,14 @@ from .db import Base, UTCDateTime, uid
 from .enterprise_jobs import ROLES, JobFinding, Organization, ScanJob
 from .errors import DomainError
 from .snapshots import SnapshotRef
-from .tenant_registry import changed_since, record, since_approval
+from .tenant_mac import well_formed
+from .tenant_registry import changed_since, newest_action, record, require_seen, since_approval
 
 
 TTL = timedelta(minutes=5)
 APPROVAL_TTL = timedelta(minutes=30)
+TRANSFER_LIMIT = 20
+MEMBER_TRANSFER_LIMIT = 10  # one member leaves half of the places to the others
 REAP_BATCH = 5  # expired transfers that one admission may clear under the tenant lock
 REAP_SECONDS = 5.0
 EVENT_LIMIT = 2000  # attempts without a stored frontier that one release may rehash under the tenant lock
@@ -86,12 +89,24 @@ class ReleaseAttempt(Base):
     )
 
 
+class MacStart(Base):
+    """The first event of a log that needs a MAC, stored once with that event. Without it, a log whose MACs were all
+    removed would look like a log that never had one."""
+    __tablename__ = "enterprise_release_mac_starts"
+    tenant_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    sequence: Mapped[int] = mapped_column(Integer)
+    __table_args__ = (ForeignKeyConstraint(("tenant_id", "sequence"),
+                                           ("enterprise_release_attempts.tenant_id", "enterprise_release_attempts.sequence")),)
+
+
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def _has_mac(event):
-    return "custody_mac" in json.loads(event)
+def _mac(event):
+    """The MAC of a stored event. An absent, null, empty or malformed one counts as missing."""
+    evidence = json.loads(event).get("custody_mac")
+    return evidence if well_formed(evidence) else None
 
 
 def _active(s, tenant):
@@ -140,10 +155,14 @@ class TenantRelease:
             result = dict(revision=active.revision if active else 0, allow=bool(active and active.allow),
                           changes=[_policy_view(row, stamp) for row in rows])
             if role != "OPERATOR":
+                # The number is read before the list. A change that commits in between is then above the number, so nobody
+                # can agree to a change that the list did not show.
+                result["newest_action"] = newest_action(s, self.tenant)
                 result["since_approval"] = since_approval(s, self.tenant)
             return result
 
-    def propose(self, credentials, allow, base_revision):
+    def propose(self, credentials, allow, base_revision, seen=None):
+        """``seen`` is the newest action on the page of the proposer. Holding release needs none, so nothing can delay it."""
         with self.jobs.database.transaction() as s:
             self._lock(s)
             actor = self._session(s, credentials, ("TENANT_ADMIN",))
@@ -151,6 +170,8 @@ class TenantRelease:
             stamp = self.jobs._time(s)
             if base_revision != (active.revision if active else 0):
                 raise DomainError("POLICY_STALE", 409)
+            if allow:
+                require_seen(s, self.tenant, seen)
             pending = s.scalar(select(func.count()).select_from(PolicyChange).where(
                 PolicyChange.tenant_id == self.tenant, PolicyChange.status == "PENDING", PolicyChange.expires_at > stamp))
             if pending >= 10:
@@ -161,7 +182,7 @@ class TenantRelease:
             record(self.jobs, s, self.tenant, actor.user_id, "RELEASE_PROPOSED", row.id, allow=allow)
             return _policy_view(row, stamp)
 
-    def decide(self, credentials, identifier, approved):
+    def decide(self, credentials, identifier, approved, seen=None):
         with self.jobs.database.transaction() as s:
             self._lock(s)
             actor = self._session(s, credentials, ("TENANT_ADMIN",))
@@ -181,6 +202,8 @@ class TenantRelease:
                 # The proposer did not know of a later change, so approving would make one administrator enough for it.
                 if row.allow and changed_since(s, self.tenant, row.id):
                     raise DomainError("CHANGES_SINCE_PROPOSAL", 409)
+                if row.allow:
+                    require_seen(s, self.tenant, seen)
             row.status = "APPROVED" if approved else "REJECTED"
             row.decided_by = actor.user_id
             row.revision = row.base_revision + 1 if approved else None
@@ -210,10 +233,14 @@ class TenantRelease:
             if policy is None or not policy.allow:
                 raise DomainError("TENANT_RELEASE_POLICY_HOLD", 409)
             self._reap(s, REAP_BATCH)
-            outstanding = s.scalar(select(func.count()).select_from(TenantTransfer).where(
-                TenantTransfer.tenant_id == self.tenant, TenantTransfer.purged.is_(False)))
-            if outstanding >= 20:
+            held = TenantTransfer.tenant_id == self.tenant, TenantTransfer.purged.is_(False)
+            if s.scalar(select(func.count()).select_from(TenantTransfer).where(*held)) >= TRANSFER_LIMIT:
                 raise DomainError("TENANT_TRANSFER_CAPACITY", 429)
+            mine = select(func.count()).select_from(TenantTransfer).join(
+                ScanJob, (ScanJob.tenant_id == TenantTransfer.tenant_id) & (ScanJob.id == TenantTransfer.job_id)).where(
+                *held, TenantTransfer.expires_at > self.jobs._time(s), ScanJob.user_id == user)
+            if s.scalar(mine) >= MEMBER_TRANSFER_LIMIT:
+                raise DomainError("TRANSFER_MEMBER_LIMIT", 429)
             s.add(TenantTransfer(tenant_id=self.tenant, job_id=job.id, session_digest=token_digest,
                                  merkle_root=fingerprint_bytes(raw).manifest.merkle_root,
                                  source_commitment=source_commitment,
@@ -363,25 +390,35 @@ class TenantRelease:
             tree.append(leaf_hash(event.encode("ascii")))
         return tree
 
+    def _mac_start(self, s):
+        return s.scalar(select(MacStart.sequence).where(MacStart.tenant_id == self.tenant))
+
     def _committed(self, s):
-        """The log at the last committed attempt. Its frontier and event must reproduce its signed root."""
+        """The log at the last committed attempt. Its frontier and event must reproduce its signed root. The caller holds
+        the tenant lock."""
         last = s.scalar(select(ReleaseAttempt).where(ReleaseAttempt.tenant_id == self.tenant)
                         .order_by(ReleaseAttempt.sequence.desc()).limit(1))
-        if last is None:
-            return self._tree(), None
-        # A log that has a MAC keeps it. Once the last event has one this costs nothing.
-        if self.audit_mac is not None and not _has_mac(last.event) and s.scalar(select(ReleaseAttempt.sequence).where(
+        start = self._mac_start(s)
+        if start is not None:
+            if self.audit_mac is None:
+                raise DomainError("AUDIT_MAC_UNAVAILABLE", 503)
+            if last is None or last.sequence < start or _mac(last.event) is None:
+                raise DomainError("AUDIT_MAC_MISSING", 503)
+        # The next event is the first one with a MAC, so no earlier event may have one. This is read once in the life of a log.
+        elif self.audit_mac is not None and s.scalar(select(ReleaseAttempt.sequence).where(
                 ReleaseAttempt.tenant_id == self.tenant, ReleaseAttempt.event.contains('"custody_mac":', autoescape=True))
                 .limit(1)) is not None:
             raise DomainError("AUDIT_MAC_MISSING", 503)
+        if last is None:
+            return self._tree(), None
         tree = self._tree_from(s, last.sequence - 1, limit=EVENT_LIMIT)
         return tree, self._verified_attempt(last, tree)
 
     def _verified_history(self, s):
         """Rehash every attempt from the genesis leaf and check each event, stored frontier, signature and MAC.
 
-        From the first event with a MAC on, every event needs one."""
-        tree, head, authenticated = self._tree(), None, False
+        From the first event with a MAC on, every event needs one, and the stored number has to name that event."""
+        tree, head, first = self._tree(), None, None
         rows = s.scalars(select(ReleaseAttempt).where(ReleaseAttempt.tenant_id == self.tenant)
                          .order_by(ReleaseAttempt.sequence).execution_options(yield_per=500))
         for attempt in rows:
@@ -391,9 +428,14 @@ class TenantRelease:
             tree = LogTail(tree.size, before)  # keeps only the frontier in memory
             tree.append(leaf_hash(attempt.event.encode("ascii")))
             head = self._verified_attempt(attempt, tree)
-            if authenticated and not _has_mac(attempt.event):
+            if _mac(attempt.event) is not None:
+                first = first or attempt.sequence
+            elif first is not None:
                 raise DomainError("AUDIT_MAC_MISSING", 503)
-            authenticated = authenticated or _has_mac(attempt.event)
+        # Read after the rows: a release that stored the number meanwhile has an event above the ones that were read.
+        start = self._mac_start(s)
+        if start != first and not (first is None and start > tree.size):
+            raise DomainError("AUDIT_MAC_MISSING", 503)
         return tree, head
 
     def _consistency(self, first, second):
@@ -413,11 +455,12 @@ class TenantRelease:
         return json.loads(later), tree.consistency_proof(sequence, size), tree.inclusion_proof(sequence - 1, size)
 
     def _verify_event_mac(self, canonical):
-        event = json.loads(canonical)
-        evidence = event.pop("custody_mac", None)
+        evidence = _mac(canonical)
         if evidence is not None:
             if self.audit_mac is None:
                 raise DomainError("AUDIT_MAC_UNAVAILABLE", 503)
+            event = json.loads(canonical)
+            del event["custody_mac"]
             self.audit_mac.verify(_json(event), evidence)
 
     def verify_rotation(self):
@@ -494,6 +537,9 @@ class TenantRelease:
             head = self._head(tree, self.jobs._time(s))
             s.add(ReleaseAttempt(tenant_id=self.tenant, job_id=identifier, sequence=head["tree_size"],
                                  event=event, signed_head=_json(head), frontier=frontier))
+            if self.audit_mac is not None and self._mac_start(s) is None:
+                s.flush()
+                s.add(MacStart(tenant_id=self.tenant, sequence=head["tree_size"]))
         try:
             start = monotonic()
             try:

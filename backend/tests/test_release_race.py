@@ -24,7 +24,7 @@ from app.tenant_snapshots import TenantSnapshots
 
 from .test_enterprise_identity import idp  # noqa: F401
 from .test_tenant_api import tenants, upload  # noqa: F401
-from .test_tenant_release import PROPOSALS, delivery  # noqa: F401
+from .test_tenant_release import PROPOSALS, delivery, newest  # noqa: F401
 
 
 # Every push runs 20 rounds. The manual enterprise workflow sets 100 for both.
@@ -202,7 +202,7 @@ def test_releases_racing_membership_policy_and_registry_changes(system, delivery
     outcomes, violations, revision = {}, [], 1
 
     def propose(author, allow):
-        response = author.post(PROPOSALS, json={"allow": allow, "base_revision": revision})
+        response = author.post(PROPOSALS, json={"allow": allow, "base_revision": revision, "seen_action": newest(author)})
         assert response.status_code == 201, response.text
         return PROPOSALS + "/" + response.json()["id"] + "/decision"
 
@@ -213,7 +213,8 @@ def test_releases_racing_membership_policy_and_registry_changes(system, delivery
             path = scan(payload)
             if kind == "policy":
                 decision = propose(owner, False)
-                change = lambda: reviewer.post(decision, json={"approved": True})
+                agreed = {"approved": True, "seen_action": newest(reviewer)}
+                change = lambda: reviewer.post(decision, json=agreed)
             elif kind == "membership":
                 change = lambda: reviewer.patch(PREFIX + "/members/" + member,
                                                 json={"role": "TENANT_ADMIN", "enabled": False})
@@ -268,7 +269,7 @@ def test_releases_racing_membership_policy_and_registry_changes(system, delivery
             if kind == "policy":
                 revision += 1
                 decision = propose(owner, True)
-                assert reviewer.post(decision, json={"approved": True}).status_code == 200
+                assert reviewer.post(decision, json={"approved": True, "seen_action": newest(reviewer)}).status_code == 200
                 revision += 1
             elif kind == "membership":
                 restored = reviewer.patch(PREFIX + "/members/" + member, json={"role": "TENANT_ADMIN", "enabled": True})

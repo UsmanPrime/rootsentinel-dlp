@@ -34,13 +34,20 @@ TENANT_TABLES = (
     "enterprise_release_attempts", "enterprise_snapshot_objects", "enterprise_managed_connectors",
     "enterprise_connector_grants", "enterprise_connector_receipts", "enterprise_history_profiles",
     "enterprise_legacy_registry_imports", "enterprise_incident_filters", "enterprise_tenant_indicators",
-    "enterprise_retained_objects", "enterprise_admin_actions")
+    "enterprise_retained_objects", "enterprise_admin_actions",
+    "enterprise_release_mac_starts")
+# The one policy that each of these tables has, as PostgreSQL prints it. Any other or additional policy could show more rows.
+_POLICY = "(({column})::text = current_setting('rootsentinel.tenant_id'::text, true))"
 _ROLE_AND_TABLES = text(
     "SELECT NOT (rolsuper OR rolbypassrls) AND NOT has_any_column_privilege(to_regclass('users'), 'SELECT') AND NOT EXISTS ("
     "SELECT 1 FROM pg_class WHERE oid IN (SELECT to_regclass(name) FROM unnest(CAST(:owned AS text[])) AS name) "
     "AND pg_has_role(relowner, 'MEMBER')), "
     "(SELECT count(*) FROM pg_class WHERE oid IN (SELECT to_regclass(name) FROM unnest(CAST(:tables AS text[])) AS name) "
-    "AND relrowsecurity AND relforcerowsecurity) = cardinality(CAST(:tables AS text[])) "
+    "AND relrowsecurity AND relforcerowsecurity) = cardinality(CAST(:tables AS text[])) AND "
+    "(SELECT count(*) = cardinality(CAST(:tables AS text[])) AND bool_and(polname = 'tenant_scope' AND polpermissive "
+    "AND polcmd = '*' AND polroles = CAST('{0}' AS oid[]) AND pg_get_expr(polqual, polrelid) = pg_get_expr(polwithcheck, polrelid) "
+    "AND pg_get_expr(polqual, polrelid) = CASE WHEN polrelid = to_regclass('enterprise_organizations') THEN :own_row ELSE :own_rows END) "
+    "FROM pg_policy WHERE polrelid IN (SELECT to_regclass(name) FROM unnest(CAST(:tables AS text[])) AS name)) "
     "FROM pg_roles WHERE rolname = current_user")
 MEMBER_DIRECTORY = table("enterprise_member_directory", column("tenant_id", String), column("user_id", String),
                          column("role", String), column("membership_enabled", Boolean),
@@ -209,7 +216,8 @@ class JobService:
             raise DomainError("TENANT_ACCESS_DENIED", 403)
         if self.clock is None:
             role_safe, isolated = s.execute(_ROLE_AND_TABLES, {
-                "owned": [*TENANT_TABLES, "enterprise_rate_buckets", "enterprise_member_directory"], "tables": [*TENANT_TABLES]}).one()
+                "owned": [*TENANT_TABLES, "enterprise_rate_buckets", "enterprise_member_directory"], "tables": [*TENANT_TABLES],
+                "own_row": _POLICY.format(column="id"), "own_rows": _POLICY.format(column="tenant_id")}).one()
             if not role_safe:
                 raise DomainError("TENANT_RUNTIME_ROLE_UNSAFE", 503)
             if not isolated:
@@ -361,17 +369,20 @@ class JobService:
         # If the DB commit outcome is uncertain, retain the snapshot for operator reconciliation.
         return self._state(wake, job)
 
-    def status(self, wake: Wake, user: str) -> JobState:
+    def status(self, wake: Wake, user: str, roles=ROLES) -> JobState:
         with self.database.transaction() as s:
             self._scope(s, wake.tenant_id)
-            role = self._authorize(s, wake.tenant_id, user, ROLES)
+            role = self._authorize(s, wake.tenant_id, user, roles)
             job = s.get(ScanJob, (wake.tenant_id, wake.job_id))
             if job is None or (role == "OPERATOR" and job.user_id != user):
                 raise DomainError("NOT_FOUND", 404)
             return self._state(wake, job, s.get(JobFinding, (wake.tenant_id, wake.job_id)))
 
     def cancel(self, wake: Wake, user: str) -> JobState:
-        self.status(wake, user)  # an unknown job or a job of someone else is refused without the tenant lock
+        # An unknown job, a job of someone else and a finished job are answered without the tenant lock.
+        known = self.status(wake, user, ("TENANT_ADMIN", "OPERATOR"))
+        if known.state in TERMINAL:
+            return known
         with self.database.transaction() as s:
             self._scope(s, wake.tenant_id)
             if not self._tenant_lock(s, wake.tenant_id):

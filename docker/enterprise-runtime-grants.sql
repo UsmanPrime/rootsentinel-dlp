@@ -38,3 +38,4 @@ GRANT SELECT, INSERT, DELETE ON public.enterprise_retained_objects TO :"runtime_
 GRANT UPDATE (version) ON public.enterprise_retained_objects TO :"runtime_role";
 GRANT UPDATE (uninspected_images) ON public.enterprise_scan_jobs TO :"runtime_role";
 GRANT SELECT, INSERT ON public.enterprise_admin_actions TO :"runtime_role";
+GRANT SELECT, INSERT ON public.enterprise_release_mac_starts TO :"runtime_role";

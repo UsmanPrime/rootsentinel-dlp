@@ -29,6 +29,17 @@ from app.tenant_release import PolicyChange
 from .test_enterprise_identity import idp  # noqa: F401
 
 
+def apply_grants(db, s, runtime_role):
+    """What the operator runs after the migrations, and again after every upgrade."""
+    grants = Path(__file__).resolve().parents[2] / "docker" / "enterprise-runtime-grants.sql"
+    schema = db.engine.dialect.identifier_preparer.quote(s.scalar(text("SELECT current_schema()")))
+    sql = grants.read_text(encoding="utf-8").replace(':"runtime_role"', runtime_role)
+    sql = sql.replace("ON SCHEMA public", f"ON SCHEMA {schema}").replace("public.", f"{schema}.")
+    for statement in sql.split(";"):
+        if statement.strip():
+            s.execute(text(statement))
+
+
 @pytest.fixture
 def tenants(system, tmp_path, idp, monkeypatch):
     _, db, actors, _ = system
@@ -52,15 +63,9 @@ def tenants(system, tmp_path, idp, monkeypatch):
     runtime = db
     if not sqlite:
         runtime_role = f"rs_tenant_http_{uuid4().hex}"
-        grants = Path(__file__).resolve().parents[2] / "docker" / "enterprise-runtime-grants.sql"
         with db.transaction() as s:
-            schema = db.engine.dialect.identifier_preparer.quote(s.scalar(text("SELECT current_schema()")))
             s.execute(text(f"CREATE ROLE {runtime_role} NOLOGIN NOSUPERUSER NOBYPASSRLS"))
-            sql = grants.read_text(encoding="utf-8").replace(':"runtime_role"', runtime_role)
-            sql = sql.replace("ON SCHEMA public", f"ON SCHEMA {schema}").replace("public.", f"{schema}.")
-            for statement in sql.split(";"):
-                if statement.strip():
-                    s.execute(text(statement))
+            apply_grants(db, s, runtime_role)
 
         class Runtime:
             engine = db.engine

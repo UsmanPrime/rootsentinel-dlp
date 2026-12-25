@@ -75,8 +75,8 @@ def test_a_flood_of_strangers_leaves_the_delivery_slots_to_signed_in_people(deli
 BODIES = {"/organization": {"name": "Refused"}, "/organization/inspection": {"profile": "rs-enterprise-exact-v1", "expected_revision": 0},
           "/members/{target}": {"role": "ANALYST", "enabled": True},
           "/incidents/{job}": {"expected_revision": 1, "state": "RESOLVED"},
-          "/release-policy/proposals": {"allow": True, "base_revision": 0},
-          "/release-policy/proposals/{proposal}/decision": {"approved": True},
+          "/release-policy/proposals": {"allow": True, "base_revision": 0, "seen_action": 0},
+          "/release-policy/proposals/{proposal}/decision": {"approved": True, "seen_action": 0},
           "/connectors": {"label": "Refused", "kind": "OBJECT"},
           "/transfers/{job}/delegate": {"connector_id": ID, "destination": "fixture", "operation": "OBJECT_PUBLISH"}}
 ANALYST_MAY = {"/logout", "/incident-filters", "/auth/oidc/start"}

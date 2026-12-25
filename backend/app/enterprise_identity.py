@@ -167,6 +167,11 @@ def verify_token(config: OidcConfig, token: str, nonce_digest: str) -> str:
         raise DomainError("OIDC_ID_TOKEN_INVALID", 401) from None
 
 
+def _require_token(token):
+    if type(token) is not str or not _SECRET.fullmatch(token):
+        raise DomainError("AUTHENTICATION_REQUIRED", 401)
+
+
 class OidcFlow:
     """Internal entry point. Browser adapter must keep binding cookies HttpOnly/Secure/SameSite=Lax."""
 
@@ -236,8 +241,7 @@ class OidcFlow:
         return self.jobs._authorize(s, self.tenant, user_id, ROLES)
 
     def _session(self, s, token, csrf, origin, mutation):
-        if type(token) is not str or not _SECRET.fullmatch(token):
-            raise DomainError("AUTHENTICATION_REQUIRED", 401)
+        _require_token(token)
         record = s.get(EnterpriseSession, (self.tenant, digest(token)))
         if record is None or record.expires_at <= now():
             raise DomainError("AUTHENTICATION_REQUIRED", 401)
@@ -249,6 +253,7 @@ class OidcFlow:
         return record, self._role(s, record.user_id)
 
     def authenticate(self, token: str, *, csrf=None, origin=None, mutation=False) -> tuple[str, str]:
+        _require_token(token)  # a stranger without a session borrows no database connection
         with self.jobs.database.transaction() as s:
             self.jobs._scope(s, self.tenant)
             record, role = self._session(s, token, csrf, origin, mutation)

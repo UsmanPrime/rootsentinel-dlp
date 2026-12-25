@@ -65,8 +65,9 @@ def test_a_change_between_the_inspection_and_the_lock_stops_the_message(mail, te
         release = next(cell.cell_contents for route in owner.app.routes if route.path.endswith("/release")
                        for cell in route.endpoint.__closure__ if hasattr(cell.cell_contents, "audit_mac"))
         reviewer = login(tenant, "reviewer")
-        revision = owner.get(PREFIX + "/release-policy").json()["revision"]
-        proposal = owner.post(PREFIX + "/release-policy/proposals", json={"allow": False, "base_revision": revision}).json()["id"]
+        page = owner.get(PREFIX + "/release-policy").json()
+        proposal = owner.post(PREFIX + "/release-policy/proposals", json={
+            "allow": False, "base_revision": page["revision"], "seen_action": page["newest_action"]}).json()["id"]
         release.decide((reviewer.cookies["__Host-rs-enterprise"], reviewer.headers["X-CSRF-Token"], reviewer.headers["Origin"]),
                        proposal, True)
 

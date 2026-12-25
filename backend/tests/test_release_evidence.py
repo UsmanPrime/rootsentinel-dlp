@@ -40,6 +40,7 @@ def test_a_later_event_without_a_mac_fails_the_verification_and_the_next_release
     # Something that holds the signing key writes an event without a MAC. Its head and the witness agree with it.
     with monkeypatch.context() as forger:
         forger.setattr(type(service), "_verify_event_mac", lambda self, event: None)
+        forger.setattr(type(service), "_mac_start", lambda self, s: None)  # it has no service that would refuse to go on without a MAC
         assert deliver(None).status_code == 200
     service.audit_mac = mac
     with pytest.raises(DomainError, match="AUDIT_MAC_MISSING"):

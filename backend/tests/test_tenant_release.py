@@ -40,12 +40,17 @@ class FaultingWitness:
         return ack
 
 
+def newest(client):
+    """The number that the policy page shows, which every proposal and decision has to send."""
+    return client.get(PREFIX + "/release-policy").json()["newest_action"]
+
+
 def approve(author, reviewer, allow, revision):
-    response = author.post(PROPOSALS, json={"allow": allow, "base_revision": revision})
+    response = author.post(PROPOSALS, json={"allow": allow, "base_revision": revision, "seen_action": newest(author)})
     assert response.status_code == 201, response.text
     decision = PROPOSALS + "/" + response.json()["id"] + "/decision"
-    assert author.post(decision, json={"approved": True}).status_code == 403
-    response = reviewer.post(decision, json={"approved": True})
+    assert author.post(decision, json={"approved": True, "seen_action": newest(author)}).status_code == 403
+    response = reviewer.post(decision, json={"approved": True, "seen_action": newest(reviewer)})
     assert response.status_code == 200, response.text
     assert response.json()["revision"] == revision + 1
 

@@ -177,12 +177,20 @@ class TenantIncidents:
                                     state=row.state, escalated=row.escalated, occurred_at=row.occurred_at.isoformat())
                                for row in page]}
 
+    def precheck(self, tenant, actor, job, expected_revision):
+        """Refuse an unknown incident or an outdated change without the tenant lock. ``update`` repeats both checks."""
+        with self.jobs.database.transaction() as s:
+            self.jobs._scope(s, tenant)
+            self.jobs._authorize(s, tenant, actor, INVESTIGATORS)
+            revision = s.scalar(select(TenantIncident.revision).where(TenantIncident.tenant_id == tenant, TenantIncident.job_id == job))
+            if revision is None:
+                raise DomainError("NOT_FOUND", 404)
+            if revision != expected_revision:
+                raise DomainError("INCIDENT_REVISION_CONFLICT", 409)
+
     def update(self, tenant, actor, job, expected_revision, state, assignee, *, change_assignee, escalation=None):
         with self.jobs.database.transaction() as s:
             self.jobs._scope(s, tenant)
-            if s.scalar(select(TenantIncident.job_id).where(TenantIncident.tenant_id == tenant,
-                                                            TenantIncident.job_id == job)) is None:
-                raise DomainError("NOT_FOUND", 404)  # refused without the tenant lock
             if not self.jobs._tenant_lock(s, tenant):
                 raise DomainError("TENANT_ACCESS_DENIED", 403)
             role = self.jobs._authorize(s, tenant, actor, INVESTIGATORS)

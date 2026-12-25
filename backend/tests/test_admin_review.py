@@ -9,7 +9,7 @@ from .test_connector_delivery import connector_delivery  # noqa: F401
 from .test_enterprise_identity import idp  # noqa: F401
 from .test_tenant_api import tenants, upload  # noqa: F401
 from .test_tenant_admin_actions import session
-from .test_tenant_release import PROPOSALS, PROTECTED, approve, delivery  # noqa: F401
+from .test_tenant_release import PROPOSALS, PROTECTED, approve, delivery, newest  # noqa: F401
 
 POLICY = PREFIX + "/release-policy"
 ACTIONS = PREFIX + "/admin-actions"
@@ -17,13 +17,13 @@ ACTIONS = PREFIX + "/admin-actions"
 
 def propose(client, allow=True):
     revision = client.get(POLICY).json()["revision"]
-    response = client.post(PROPOSALS, json={"allow": allow, "base_revision": revision})
+    response = client.post(PROPOSALS, json={"allow": allow, "base_revision": revision, "seen_action": newest(client)})
     assert response.status_code == 201, response.text
     return response.json()["id"]
 
 
 def decide(client, proposal, approved=True):
-    return client.post(f"{PROPOSALS}/{proposal}/decision", json={"approved": approved})
+    return client.post(f"{PROPOSALS}/{proposal}/decision", json={"approved": approved, "seen_action": newest(client)})
 
 
 def protected_asset(client):
@@ -72,7 +72,7 @@ def test_a_hold_is_never_delayed_by_a_change(delivery, tenants):
 def test_the_second_approver_sees_every_change_since_release_was_last_allowed(delivery, tenants):
     owner, reviewer, _, _, _, _ = delivery
     _, author = session(owner)
-    assert owner.get(POLICY).json()["since_approval"] == {"total": 0, "changes": []}
+    assert owner.get(POLICY).json()["since_approval"] == {"total": 0, "hidden_members": 0, "changes": []}
     asset = protected_asset(owner)
     assert owner.patch(f"{PREFIX}/members/{tenants[2]}", json={"role": "TENANT_ADMIN", "enabled": True}).status_code == 200
     approve(owner, reviewer, False, 1)

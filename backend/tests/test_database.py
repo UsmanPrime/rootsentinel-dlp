@@ -27,7 +27,7 @@ def test_migration_indexes_constraints_and_repeatability(system):
         "enterprise_federated_identities", "enterprise_oidc_attempts", "enterprise_sessions",
         "enterprise_assets", "enterprise_job_findings",
         "enterprise_incidents", "enterprise_incident_events", "enterprise_incident_filters", "enterprise_history_profiles",
-        "enterprise_tenant_indicators", "enterprise_retained_objects", "enterprise_admin_actions",
+        "enterprise_tenant_indicators", "enterprise_retained_objects", "enterprise_admin_actions", "enterprise_release_mac_starts",
         "enterprise_release_policies", "enterprise_transfers", "enterprise_release_attempts", "enterprise_snapshot_objects",
         "enterprise_legacy_registry_imports", "enterprise_managed_connectors", "enterprise_connector_grants",
         "enterprise_connector_receipts",

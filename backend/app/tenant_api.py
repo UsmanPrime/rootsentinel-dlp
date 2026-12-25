@@ -1,6 +1,7 @@
 """Dedicated tenant HTTP application. The legacy gateway never installs these routes."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -71,15 +72,21 @@ class IncidentFilterChange(BaseModel):
     remove: bool = False
 
 
+# The newest entry of the administrator actions that the page showed to the person who decides.
+SeenAction = Annotated[int, Field(ge=0, le=2147483647)]
+
+
 class PolicyProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     allow: bool
     base_revision: int = Field(ge=0)
+    seen_action: SeenAction
 
 
 class PolicyApproval(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     approved: bool
+    seen_action: SeenAction
 
 
 class ConnectorRegistration(BaseModel):
@@ -154,6 +161,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
     registry = TenantRegistry(jobs)
     incidents = TenantIncidents(jobs)
     upload_slots = asyncio.Semaphore(2)
+    uploading = set()  # members with an upload in progress in this process
     delivery_slots = asyncio.Semaphore(2)
 
     @app.middleware("http")
@@ -204,6 +212,24 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
             raise DomainError("TENANT_ACCESS_DENIED", 403)
         return user
 
+    def charge(purpose, user):
+        """What a member may do that takes the tenant lock, counted for this member and this purpose."""
+        flow.limiter.admit_identity(account=f"{purpose}:{user}", tenant=flow.tenant, device=None)
+
+    @asynccontextmanager
+    async def upload_place(user):
+        """One of the upload places, and never two for the same member."""
+        if user in uploading:
+            raise DomainError("UPLOAD_IN_PROGRESS", 429)
+        if upload_slots.locked():
+            raise DomainError("SCAN_CAPACITY", 503)
+        uploading.add(user)
+        try:
+            async with upload_slots:
+                yield
+        finally:
+            uploading.discard(user)
+
     def credentials(request):
         return request.cookies.get(SESSION), request.headers.get("x-csrf-token"), request.headers.get("origin")
 
@@ -227,7 +253,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
         except (ClientDisconnect, TimeoutError):
             raise DomainError("INCOMPLETE_UPLOAD", 400) from None
 
-    async def with_payload(request: Request, operation, *, frozen=False):
+    async def with_payload(request: Request, user, operation, *, frozen=False):
         if request.headers.get("content-type") != "application/octet-stream":
             raise DomainError("UNSUPPORTED_MEDIA_TYPE", 415)
         declared = request.headers.get("content-length")
@@ -235,9 +261,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
             raise DomainError("INVALID_CONTENT_LENGTH", 400)
         if declared is not None and int(declared) > MAX_UPLOAD_BYTES:
             raise DomainError("INPUT_TOO_LARGE", 413)
-        if upload_slots.locked():
-            raise DomainError("SCAN_CAPACITY", 503)
-        async with upload_slots:
+        async with upload_place(user):
             try:
                 async with asyncio.timeout(20):
                     snapshot = await receive_snapshot(request.stream(), scratch, MAX_UPLOAD_BYTES)
@@ -317,6 +341,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
         @app.post(PREFIX + "/organization/inspection")
         async def select_inspection(request: Request):
             user, choice = await control(request, InspectionChoice, ("TENANT_ADMIN",))
+            await run_in_threadpool(charge, "profile-change", user)
             return await run_in_threadpool(registry.select_inspection, flow.tenant, user, choice.profile,
                                            choice.expected_revision)
 
@@ -325,7 +350,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
             from .tenant_indicators import backfill
 
             user = await run_in_threadpool(member, request, ("TENANT_ADMIN",))
-            return await with_payload(request, lambda raw: backfill(jobs, flow.tenant, user, str(asset_id), raw, kind))
+            return await with_payload(request, user, lambda raw: backfill(jobs, flow.tenant, user, str(asset_id), raw, kind))
 
     @app.get(PREFIX + "/members")
     def members(request: Request, response: Response, cursor: Cursor = None):
@@ -335,6 +360,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
     @app.patch(PREFIX + "/members/{target}")
     async def change_member(target: UUID, request: Request):
         user, change = await control(request, MemberChange, ("TENANT_ADMIN",))
+        await run_in_threadpool(charge, "member-change", user)
         return await run_in_threadpool(registry.update_member, flow.tenant, user, str(target), change.role, change.enabled)
 
     @app.get(PREFIX + "/admin-actions")
@@ -350,7 +376,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
     @app.post(PREFIX + "/assets", status_code=201)
     async def protect(label: Label, request: Request):
         user = await run_in_threadpool(member, request, ("TENANT_ADMIN",))
-        return await with_payload(request, lambda payload: registry.protect(flow.tenant, user, label, payload))
+        return await with_payload(request, user, lambda payload: registry.protect(flow.tenant, user, label, payload))
 
     @app.post(PREFIX + "/assets/{asset_id}/retire")
     def retire(asset_id: UUID, request: Request):
@@ -365,7 +391,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
     async def enqueue(key: Annotated[UUID, Header(alias="Idempotency-Key")], request: Request):
         user = await run_in_threadpool(member, request, ("TENANT_ADMIN", "OPERATOR"))
         await run_in_threadpool(lambda: flow.limiter.admit(account=user, tenant=flow.tenant, device=None, peer=peer(request)))
-        return _job(await with_payload(request, lambda payload: jobs.admit(
+        return _job(await with_payload(request, user, lambda payload: jobs.admit(
             flow.tenant, user, key, payload, format_hint=request.headers.get("x-inspection-format")), frozen=True))
 
     @app.get(PREFIX + "/jobs/{job}")
@@ -391,6 +417,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
     @app.post(PREFIX + "/incident-filters")
     async def change_filter(request: Request):
         user, value = await control(request, IncidentFilterChange, ("TENANT_ADMIN", "ANALYST"))
+        await run_in_threadpool(charge, "filter", user)
         return await run_in_threadpool(incidents.save_filter, flow.tenant, user, value.name, value.state, value.mine,
                                        value.escalated, remove=value.remove)
 
@@ -402,6 +429,8 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
     @app.patch(PREFIX + "/incidents/{job}")
     async def change_incident(job: UUID, request: Request):
         user, change = await control(request, IncidentChange, ("TENANT_ADMIN", "ANALYST"))
+        await run_in_threadpool(incidents.precheck, flow.tenant, user, str(job), change.expected_revision)
+        await run_in_threadpool(charge, "incident", user)
         return await run_in_threadpool(incidents.update, flow.tenant, user, str(job), change.expected_revision,
                                        change.state, str(change.assignee) if change.assignee is not None else None,
                                        change_assignee="assignee" in change.model_fields_set, escalation=change.escalation)
@@ -448,7 +477,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
         user, role = principal(request)
         if role != "TENANT_ADMIN":
             raise DomainError("TENANT_ACCESS_DENIED", 403)
-        flow.limiter.admit_identity(account=f"dependencies:{user}", tenant=flow.tenant, device=None)
+        charge("dependencies", user)
         return check_dependencies(jobs, flow.tenant, release=release, parser=document_extractor is not None)
 
     @app.get(PREFIX + "/exports/incidents")
@@ -482,18 +511,18 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
         @app.post(PREFIX + "/release-policy/proposals", status_code=201)
         async def propose_policy(request: Request):
             _, model = await control(request, PolicyProposal, ("TENANT_ADMIN",))
-            return await run_in_threadpool(release.propose, credentials(request), model.allow, model.base_revision)
+            return await run_in_threadpool(release.propose, credentials(request), model.allow, model.base_revision, model.seen_action)
 
         @app.post(PREFIX + "/release-policy/proposals/{proposal}/decision")
         async def decide_policy(proposal: UUID, request: Request):
             _, model = await control(request, PolicyApproval, ("TENANT_ADMIN",))
-            return await run_in_threadpool(release.decide, credentials(request), str(proposal), model.approved)
+            return await run_in_threadpool(release.decide, credentials(request), str(proposal), model.approved, model.seen_action)
 
         @app.post(PREFIX + "/transfers", status_code=202)
         async def transfer(key: Annotated[UUID, Header(alias="Idempotency-Key")], request: Request):
             user = await run_in_threadpool(member, request, ("TENANT_ADMIN", "OPERATOR"))
             await run_in_threadpool(lambda: flow.limiter.admit(account=user, tenant=flow.tenant, device=None, peer=peer(request)))
-            return _job(await with_payload(request, lambda payload: release.submit(
+            return _job(await with_payload(request, user, lambda payload: release.submit(
                 user, credentials(request), key, payload, format_hint=request.headers.get("x-inspection-format")), frozen=True))
 
         @app.get(PREFIX + "/transfers/{job}")
@@ -503,8 +532,9 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
 
         @app.post(PREFIX + "/transfers/{job}/release")
         async def deliver(job: UUID, request: Request):
-            await run_in_threadpool(member, request, ("TENANT_ADMIN", "OPERATOR"))
+            user = await run_in_threadpool(member, request, ("TENANT_ADMIN", "OPERATOR"))
             await run_in_threadpool(release.precheck, str(job), credentials(request))
+            await run_in_threadpool(charge, "release", user)  # a refusal here does not use up the transfer
             if delivery_slots.locked():
                 raise DomainError("TENANT_RELEASE_CAPACITY", 503)
             async with delivery_slots:
@@ -553,7 +583,9 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
 
         @app.post(PREFIX + "/transfers/{job}/delegate", status_code=201)
         async def delegate(job: UUID, request: Request):
-            _, model = await control(request, DeliveryDelegation, ("TENANT_ADMIN", "OPERATOR"))
+            user, model = await control(request, DeliveryDelegation, ("TENANT_ADMIN", "OPERATOR"))
+            await run_in_threadpool(release.precheck, str(job), credentials(request))
+            await run_in_threadpool(charge, "delegate", user)
             return await run_in_threadpool(delivery.delegate, str(job), credentials(request), str(model.connector_id),
                                            model.destination, model.operation)
 
@@ -561,7 +593,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
         async def reconcile_delivery(job: UUID, request: Request):
             user = await run_in_threadpool(member, request, ("TENANT_ADMIN", "OPERATOR"))
             await run_in_threadpool(delivery.precheck_reconcile, str(job), credentials(request))
-            await run_in_threadpool(lambda: flow.limiter.admit_identity(account=f"reconcile:{user}", tenant=flow.tenant, device=None))
+            await run_in_threadpool(charge, "reconcile", user)
             if delivery_slots.locked():
                 raise DomainError("TENANT_RELEASE_CAPACITY", 503)
             async with delivery_slots:
@@ -594,7 +626,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
 
         @app.get(PREFIX + "/connectors/{identifier}/deliveries/{job}")
         def connector_receipt(identifier: UUID, job: UUID, request: Request):
-            delivery.identify(str(identifier), request.headers.get("authorization"), flow.limiter, peer(request))
+            delivery.admit(str(identifier), request.headers.get("authorization"), flow.limiter, peer(request), "receipt")
             return delivery.observe(str(job), str(identifier), request.headers.get("authorization"),
                                     request.headers.get("x-delivery-grant"), request.headers.get("origin"))
 
@@ -603,9 +635,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
         async def cloud_intake(request: Request, key: Annotated[UUID, Header(alias="Idempotency-Key")]):
             user, model = await control(request, CloudIntake, ("TENANT_ADMIN", "OPERATOR"))
             await run_in_threadpool(lambda: flow.limiter.admit(account=user, tenant=flow.tenant, device=None, peer=peer(request)))
-            if upload_slots.locked():
-                raise DomainError("SCAN_CAPACITY", 503)
-            async with upload_slots:
+            async with upload_place(user):
                 def stage():
                     identity = str(model.object_id)
                     data = cloud_source.capture(identity, model.version, model.size, model.sha256)
@@ -622,6 +652,7 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
             from .tenant_history_match import select_profile
 
             user = member(request, ("TENANT_ADMIN",))
+            charge("profile-change", user)
             return select_profile(jobs, flow.tenant, user, archive, str(asset), str(version), enabled == "enable")
 
         def historical_access(request):

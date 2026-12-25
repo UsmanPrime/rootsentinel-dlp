@@ -16,6 +16,13 @@ KEY = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
 TAG = re.compile(r"[a-f0-9]{64}")
 
 
+def well_formed(evidence):
+    """Exactly what ``sign`` returns. Whether the tag is right is for the MAC service to say."""
+    return (type(evidence) is dict and evidence.keys() == {"key_id", "epoch", "tag"}
+            and type(evidence["key_id"]) is str and KEY.fullmatch(evidence["key_id"]) is not None
+            and type(evidence["epoch"]) is int and type(evidence["tag"]) is str and TAG.fullmatch(evidence["tag"]) is not None)
+
+
 def _encoded(tenant, payload):
     raw = payload.encode("ascii")
     event = json.loads(raw)
@@ -51,11 +58,9 @@ class ExternalTenantMAC:
         return {"key_id": self.active, "epoch": self.epochs[self.active], "tag": self._request(self.active, payload)}
 
     def verify(self, payload, evidence):
-        key, epoch, tag = (evidence.get(name) for name in ("key_id", "epoch", "tag"))
-        if (type(key) is not str or type(epoch) is not int or self.epochs.get(key) != epoch
-                or type(tag) is not str or not TAG.fullmatch(tag)):
+        if not well_formed(evidence) or self.epochs.get(evidence["key_id"]) != evidence["epoch"]:
             raise DomainError("AUDIT_MAC_INVALID", 503)
-        self._request(key, payload, tag)
+        self._request(evidence["key_id"], payload, evidence["tag"])
 
 
 def create_mac_app(bearer, tenant, active, epochs, mac):

@@ -17,8 +17,9 @@ from .tenant_inspection import STRUCTURED, inspect_tenant
 
 PROFILE = "rs-enterprise-exact-v1"
 # Changes that decide what a release is checked against, or who may agree to it. The second approver sees them first.
-REVIEWED = ("ASSET_RETIRED", "MEMBER_CHANGED", "INSPECTION_SELECTED", "HISTORY_PROFILE_ENABLED", "HISTORY_PROFILE_DISABLED")
-REVIEW_LIMIT = 200
+PROFILE_CHANGES = ("INSPECTION_SELECTED", "HISTORY_PROFILE_ENABLED", "HISTORY_PROFILE_DISABLED")
+REVIEWED = ("ASSET_RETIRED", *PROFILE_CHANGES, "MEMBER_CHANGED")
+REVIEW_LIMIT = 200  # member changes in the list. Retirements and profile changes are never cut
 
 
 class AdminAction(Base):
@@ -39,10 +40,13 @@ class AdminAction(Base):
     )
 
 
+def newest_action(s, tenant):
+    return s.scalar(select(func.max(AdminAction.sequence)).where(AdminAction.tenant_id == tenant)) or 0
+
+
 def record(jobs, s, tenant, actor, action, target, revision=None, **detail):
     """The caller holds the tenant lock, so the sequence is the order of the changes whatever the clock does."""
-    last = s.scalar(select(func.max(AdminAction.sequence)).where(AdminAction.tenant_id == tenant)) or 0
-    s.add(AdminAction(tenant_id=tenant, id=uid(), sequence=last + 1, actor=actor, action=action, target=target, revision=revision,
+    s.add(AdminAction(tenant_id=tenant, id=uid(), sequence=newest_action(s, tenant) + 1, actor=actor, action=action, target=target, revision=revision,
                       detail=json.dumps(detail, sort_keys=True), occurred_at=jobs._time(s)))
 
 
@@ -66,13 +70,28 @@ def changed_since(s, tenant, proposal):
     return made is None or s.scalar(select(AdminAction.id).where(*_reviewed(tenant, made)).limit(1)) is not None
 
 
+def require_seen(s, tenant, seen):
+    """Refuse a decision from a page that did not show the newest change in REVIEWED. The caller holds the tenant lock.
+
+    ``seen`` is the number of the newest action when the page was read. A number that does not exist yet proves nothing."""
+    if (seen is None or seen > newest_action(s, tenant)
+            or s.scalar(select(AdminAction.id).where(*_reviewed(tenant, seen)).limit(1)) is not None):
+        raise DomainError("CHANGES_NOT_SEEN", 409)
+
+
 def since_approval(s, tenant):
-    """Everything in REVIEWED since two administrators last allowed release, newest first."""
+    """Everything in REVIEWED since two administrators last allowed release: retirements, then profile changes, then member
+    changes, each newest first. Only member changes are cut, and the answer says how many are missing."""
     allowed = s.scalar(select(func.max(AdminAction.sequence)).where(
         AdminAction.tenant_id == tenant, AdminAction.action == "RELEASE_ALLOWED")) or 0
     found = _reviewed(tenant, allowed)
-    rows = s.scalars(select(AdminAction).where(*found).order_by(AdminAction.sequence.desc()).limit(REVIEW_LIMIT)).all()
-    return dict(total=s.scalar(select(func.count()).select_from(AdminAction).where(*found)), changes=_actions(s, tenant, rows))
+    newest = select(AdminAction).where(*found).order_by(AdminAction.sequence.desc())
+    rows = [row for actions in (("ASSET_RETIRED",), PROFILE_CHANGES)
+            for row in s.scalars(newest.where(AdminAction.action.in_(actions)))]
+    member = AdminAction.action == "MEMBER_CHANGED"
+    members = s.scalars(newest.where(member).limit(REVIEW_LIMIT)).all()
+    count = s.scalar(select(func.count()).select_from(AdminAction).where(*found, member))
+    return dict(total=len(rows) + count, hidden_members=count - len(members), changes=_actions(s, tenant, [*rows, *members]))
 
 
 def _actions(s, tenant, rows):
