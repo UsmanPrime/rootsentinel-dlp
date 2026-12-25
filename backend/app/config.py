@@ -25,6 +25,15 @@ def validate_external_path(path: Path, source_root: Path, sync_roots: tuple[Path
     return resolved
 
 
+def boolean(name: str, value) -> bool:
+    """True or false, as a boolean or as that word in any case. A misspelled switch must never read as off."""
+    if type(value) is bool:
+        return value
+    if type(value) is str and value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    raise ValueError(f"{name} must be true or false")
+
+
 @dataclass(frozen=True)
 class StoragePaths:
     runtime: Path

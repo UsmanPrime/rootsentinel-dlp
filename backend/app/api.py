@@ -314,7 +314,8 @@ class RequestGuard:
                 await error_response("INTERNAL_ERROR", 503)(scope, receive, secured_send)
 
 
-def create_app(settings: Settings | None = None, *, cdc_backend="python"):
+def create_app(settings: Settings | None = None, *, signing_provider=None, release_trust=None, document_extractor=None,
+               cdc_backend="python"):
     from .crypto.cdc_native import BackendMiddleware, validate_backend
 
     validate_backend(cdc_backend)
@@ -322,7 +323,8 @@ def create_app(settings: Settings | None = None, *, cdc_backend="python"):
     settings.prepare_storage()
     db = Database(settings.database_url)
     auth = AuthService(db, settings)
-    gateway = Gateway(db, settings)
+    gateway = Gateway(db, settings, signing_provider=signing_provider, release_trust=release_trust,
+                      document_extractor=document_extractor)
     visitors = VisitorService(db, settings, gateway.audit)
     auth.visitors, gateway.visitors = visitors, visitors
     hub = feed.FeedHub()
@@ -690,7 +692,8 @@ def create_app(settings: Settings | None = None, *, cdc_backend="python"):
                                 lock_state(s)
                                 visitors.consume_submission(s, actor, audited=False)
                             return run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared,
-                                            enterprise_enabled=settings.enterprise_detection_enabled)
+                                            enterprise_enabled=settings.enterprise_detection_enabled,
+                                            document_extractor=gateway.document_extractor)
                     except winnowing_eval.PreparationRequired:
                         if attempt:
                             raise DomainError("POLICY_UNAVAILABLE", 503) from None

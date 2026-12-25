@@ -32,4 +32,5 @@ jobs:
           python -B -m pytest -q -ra --junitxml "$RUNNER_TEMP/optional.xml"
           tests/test_document_worker.py tests/test_document_files.py tests/test_document_containers.py
           tests/test_cdc_native.py tests/test_cdc.py tests/test_delivery_disconnect.py tests/test_required_tests.py
+          tests/test_enterprise_identity.py
       - run: python -B scripts/required_tests.py optional-dependencies "$RUNNER_TEMP/optional.xml"

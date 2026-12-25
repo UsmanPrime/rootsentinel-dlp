@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 
-from .config import StoragePaths, validate_external_path
+from .config import StoragePaths, boolean, validate_external_path
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 HOST_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?")
@@ -45,6 +45,10 @@ VISITOR_BOUNDS = (
     ("visitor_upload_bytes", 1024, 262144),
     ("visitor_audit_ceiling", 1000, 18000),
 )
+
+
+def _boolean(name: str, default: bool) -> bool:
+    return boolean(name, os.environ.get(name, default))
 
 
 def _integer(name: str, default: int) -> int:
@@ -91,6 +95,7 @@ class Settings:
     visitor_upload_bytes: int = 65536
     visitor_audit_ceiling: int = 14000
     enterprise_detection_enabled: bool = False
+    independent_release_required: bool = False
 
     @property
     def visitor_upload_limit(self) -> int:
@@ -162,7 +167,7 @@ class Settings:
             paths, os.environ.get("ROOTSENTINEL_DATABASE_URL", f"sqlite:///{paths.database.as_posix()}"),
             os.environ.get("ROOTSENTINEL_MODE", "public_demo"),
             os.environ.get("ROOTSENTINEL_ORIGIN", "http://127.0.0.1:5173"),
-            os.environ.get("ROOTSENTINEL_SECURE_COOKIES", "true") != "false",
+            _boolean("ROOTSENTINEL_SECURE_COOKIES", True),
             session_seconds=_integer("ROOTSENTINEL_SESSION_SECONDS", 3600),
             audit_key_file=Path(os.environ["ROOTSENTINEL_AUDIT_KEY_FILE"]) if os.environ.get("ROOTSENTINEL_AUDIT_KEY_FILE") else None,
             receipt_key_file=Path(os.environ["ROOTSENTINEL_RECEIPT_KEY_FILE"]) if os.environ.get("ROOTSENTINEL_RECEIPT_KEY_FILE") else None,
@@ -175,14 +180,15 @@ class Settings:
             transfer_rate_per_minute=_integer("ROOTSENTINEL_TRANSFER_RATE_PER_MINUTE", 30),
             client_ip_header=os.environ.get("ROOTSENTINEL_CLIENT_IP_HEADER", "").strip(),
             commit=build_commit(),
-            visitor_mode_enabled=os.environ.get("ROOTSENTINEL_VISITOR_MODE_ENABLED", "false").strip().lower() == "true",
+            visitor_mode_enabled=_boolean("ROOTSENTINEL_VISITOR_MODE_ENABLED", False),
             visitor_entries_per_ip_hour=_integer("ROOTSENTINEL_VISITOR_ENTRIES_PER_IP_HOUR", 6),
             visitor_max_concurrent=_integer("ROOTSENTINEL_VISITOR_MAX_CONCURRENT", 10),
             visitor_sessions_per_day=_integer("ROOTSENTINEL_VISITOR_SESSIONS_PER_DAY", 30),
             visitor_scans_per_session=_integer("ROOTSENTINEL_VISITOR_SCANS_PER_SESSION", 3),
             visitor_upload_bytes=_integer("ROOTSENTINEL_VISITOR_UPLOAD_BYTES", 65536),
             visitor_audit_ceiling=_integer("ROOTSENTINEL_VISITOR_AUDIT_CEILING", 14000),
-            enterprise_detection_enabled=os.environ.get("ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED") == "true",
+            enterprise_detection_enabled=_boolean("ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED", False),
+            independent_release_required=_boolean("ROOTSENTINEL_INDEPENDENT_RELEASE_REQUIRED", False),
             transparency_key_file=Path(os.environ["ROOTSENTINEL_TRANSPARENCY_KEY_FILE"]) if os.environ.get("ROOTSENTINEL_TRANSPARENCY_KEY_FILE") else None,
         )
 

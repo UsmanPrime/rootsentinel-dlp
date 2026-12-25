@@ -1,7 +1,9 @@
 """Ordinary Word and PDF files from nine independent libraries, and altered copies that could hide text."""
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import re
+from uuid import uuid4
 import zipfile
 
 import pytest
@@ -9,8 +11,9 @@ import pytest
 from app import enterprise_inspect
 from app.content_views import Inspection
 from app.document_worker import SEPARATOR, extract
-from app.enterprise_inspect import LIMITS
+from app.enterprise_jobs import Organization, TenantAsset
 from app.errors import Indeterminate
+from app.tenant_inspection import LIMITS, inspect_tenant
 
 FILES = Path(__file__).parent / "documents"
 TITLE, PROPERTY = "Synthetic quarterly report", "Synthetic title property"
@@ -303,3 +306,32 @@ def test_the_two_texts_become_separate_views_and_the_first_one_matches_exactly()
     whole = extract("docx", read("python-docx.docx"))
     assert (views["rs-document-docx-v1"], views["rs-document-docx-parts-v1"]) == tuple(whole.split(SEPARATOR))
 
+
+class Direct:
+    """The worker without its container."""
+
+    def extract(self, kind, data):
+        return extract(kind, data)
+
+
+@pytest.mark.parametrize("name", [pytest.param(name, marks=pdf if name.endswith("pdf") else ()) for name in EXPECTED])
+def test_an_ordinary_file_is_allowed_and_a_protected_text_in_any_part_is_blocked(system, name):
+    db, tenant = system[1], str(uuid4())
+    kind = name.rpartition(".")[2]
+    whole = extract(kind, read(name)).split(SEPARATOR)
+
+    def verdict(*protected):
+        with db.transaction() as s:
+            for raw in protected:
+                s.add(TenantAsset(tenant_id=tenant, id=str(uuid4()), label="Synthetic", size=len(raw), sha256=sha256(raw).hexdigest(),
+                                  merkle_root="0" * 64))
+        with db.transaction() as s:
+            return inspect_tenant(s, tenant, read(name), document_extractor=Direct(), format_hint=kind).decision
+
+    with db.transaction() as s:
+        s.add(Organization(id=tenant, name="Synthetic"))
+    assert verdict(b"Unrelated protected synthetic content") == "ALLOW"
+    for text in whole:  # the page text, then the headers, notes and properties
+        with db.transaction() as s:
+            s.query(TenantAsset).filter_by(tenant_id=tenant).delete()
+        assert verdict(text) == "BLOCK"

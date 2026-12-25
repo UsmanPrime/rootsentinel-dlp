@@ -99,7 +99,7 @@ live. Secret files and the environment variables below are different settings, s
 ## Visitor mode
 
 Visitor mode lets a grader enter without an account and scan synthetic fixtures only. It is off unless
-`ROOTSENTINEL_VISITOR_MODE_ENABLED` is exactly `true`. `/health` reports `visitor_mode` and `visitor_upload_bytes`.
+`ROOTSENTINEL_VISITOR_MODE_ENABLED` is `true`. `/health` reports `visitor_mode` and `visitor_upload_bytes`.
 
 | Variable | Default | Allowed range | Limits |
 |---|---|---|---|

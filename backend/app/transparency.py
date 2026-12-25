@@ -14,6 +14,7 @@ from threading import RLock
 
 from sqlalchemy import event, select
 
+from .checkpoint_trust import PROVIDER_VERSION, SigningProvider
 from .crypto.transparency import MerkleLog, event_leaf, key_id_for, leaf_hash, public_key_of, sign_head, verify_head
 from .db import now
 from .errors import DomainError
@@ -31,6 +32,7 @@ class SigningKeys:
     active_id: str
     seeds: dict[str, bytes] = field(repr=False)
     public: dict[str, bytes] = field(default_factory=dict)
+    provider_version = PROVIDER_VERSION
 
     @property
     def available(self) -> bool:
@@ -40,6 +42,12 @@ class SigningKeys:
         if not self.available:
             raise DomainError("TRANSPARENCY_KEY_UNAVAILABLE", 503)
         return self.seeds[self.active_id]
+
+    def require(self):
+        self.seed()
+
+    def sign(self, fields):
+        return sign_head(self.seed(), fields)
 
     def public_key(self, key_id: str) -> bytes:
         key = self.public.get(key_id)
@@ -83,7 +91,7 @@ def head_view(row) -> dict:
 
 
 class TransparencyLog:
-    def __init__(self, signing: SigningKeys | None = None):
+    def __init__(self, signing: SigningProvider | None = None):
         self.signing = signing or SigningKeys("missing", {}, {})
         self.lock = RLock()
         self.tree = MerkleLog()
@@ -212,12 +220,12 @@ class TransparencyLog:
                 raise DomainError("EMPTY_AUDIT_STREAM", 409)
             row = s.get(TransparencyHead, size)
             if row is None:
-                seed = self.signing.seed()
+                self.signing.require()
                 fields = {"log_id": stream_id, "tree_size": size, "root_hash": self.tree.root(size).hex(),
                           "timestamp": now().isoformat(timespec="microseconds").replace("+00:00", "Z"),
                           "key_id": self.signing.active_id}
                 try:
-                    signature = sign_head(seed, fields).hex()
+                    signature = self.signing.sign(fields).hex()
                 except Exception:
                     raise DomainError("TRANSPARENCY_SIGNING_FAILED", 503) from None
                 row = TransparencyHead(**fields, signature=signature)

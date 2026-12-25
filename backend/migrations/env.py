@@ -4,6 +4,10 @@ from alembic import context
 from app.db import Database, Base
 from app import models  # noqa: F401
 from app import gateway_models  # noqa: F401
+from app import enterprise_identity, enterprise_jobs, enterprise_limits, tenant_history_match, tenant_incidents, tenant_release  # noqa: F401
+from app import connector_delivery, legacy_registry_import, managed_connectors, tenant_snapshots  # noqa: F401
+from app import tenant_indicators  # noqa: F401
+from app import object_snapshots  # noqa: F401
 from app.settings import Settings
 
 config = context.config

@@ -18,6 +18,7 @@ _CONTAINERS = (
     "test_document_containers.py::test_content_between_pdf_objects_is_held",
     "test_document_containers.py::test_bytes_after_the_end_of_a_compressed_pdf_stream_are_held",
 )
+_JWT = "test_enterprise_identity.py::test_real_jwt_rejects_wrong_issuer_audience_nonce_and_authorized_party"
 _NATIVE = (
     "test_cdc_native.py::test_native_cdc_matches_reference_across_sizes_and_partitions",
     "test_cdc_native.py::test_native_cdc_matches_published_boundaries_and_chunk_hashes",
@@ -25,7 +26,7 @@ _NATIVE = (
     "test_delivery_disconnect.py::test_a_client_that_leaves_during_delivery_leaves_the_same_record[native]",
 )
 REQUIRED = {
-    "optional-dependencies": (_PDF, _FILES, *_CONTAINERS, *_NATIVE),
+    "optional-dependencies": (_PDF, _FILES, *_CONTAINERS, _JWT, *_NATIVE),
 }
 _ENTRY = re.compile(r"(\w+)\.py::(\w+)(?:\[([\w-]+)\])?")
 
