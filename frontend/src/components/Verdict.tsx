@@ -10,6 +10,7 @@ import type {
 import { useGet } from "../lib/hooks";
 import { bytes, reasonText, short } from "../lib/errors";
 import { CoverageBar } from "./CoverageBar";
+import { Notice } from "./ui";
 
 export const FIXED_PROFILE = "rs-fixed-sha256-v1";
 export const CDC_PROFILE = "rs-cdc-gear-v1";
@@ -42,7 +43,11 @@ export function coverageShare(match: {
  */
 export function profileEvidence(scan: ScanView): ProfileEvidence[] {
   const listed = (scan.detection.profiles ?? []).filter(
-    (profile) => !profile.encoding && !profile.transform && !profile.view,
+    (profile) =>
+      !profile.encoding &&
+      !profile.transform &&
+      !profile.view &&
+      !profile.uninspected_images,
   );
   if (listed.length) return listed;
   return [
@@ -62,6 +67,27 @@ export function profileEvidence(scan: ScanView): ProfileEvidence[] {
 }
 
 /** The registered canaries found in the content: the canary id, how many times, and the byte offsets (first ones). */
+/** Pictures in a format that nothing reads. They were matched by their bytes only. */
+export const uninspectedPictures = (scan: ScanView) =>
+  (scan.detection.profiles ?? []).reduce(
+    (total, profile) => total + (profile.uninspected_images ?? 0),
+    0,
+  );
+
+export function PicturesNotice({ scan }: { scan: ScanView }) {
+  const count = uninspectedPictures(scan);
+  if (!count) return null;
+  return (
+    <Notice>
+      {count === 1
+        ? "1 picture was not inspected."
+        : `${count.toLocaleString()} pictures were not inspected.`}{" "}
+      Pictures are compared by their bytes only, so text that is visible in one
+      was not read.
+    </Notice>
+  );
+}
+
 export function canaryMatches(scan: ScanView) {
   return (
     (scan.detection.profiles ?? []).find(
@@ -308,6 +334,7 @@ export function VerdictExplanation({
           reasonText[reason] ??
           `Recorded reason: ${reason.replaceAll("_", " ")}.`}
       </p>
+      <PicturesNotice scan={scan} />
       {canaryMatches(scan).length > 0 && (
         <p className="help-text">
           Canary evidence holds the canary record and where it was found, never

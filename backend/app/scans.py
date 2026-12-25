@@ -3,7 +3,7 @@ from hmac import compare_digest
 
 from sqlalchemy import select
 
-from . import canaries, enterprise_inspect, profiles, source_registry, transforms, winnowing_eval
+from . import canaries, enterprise_encoded, enterprise_inspect, profiles, source_registry, transforms, winnowing_eval
 from .canaries import CANARY_ID
 from .crypto import fingerprint_bytes
 from .detection import detect
@@ -73,6 +73,10 @@ def run_scan(s, principal, filename, snapshot, decoded: Decoded | None = None, *
     if policy.rule_set == RULE_SET_V4 or use_winnowing:
         # rs-policy-v4 also judges what is encoded inside the upload. The decoded evidence is added after the decision
         # (the rules read the upload's own evidence by profile id) and is stored with the scan like the rest.
+        earlier = None
+        if policy.rule_set in ENTERPRISE_RULE_SETS:
+            decoded = decode_upload(snapshot.data) if decoded is None else decoded
+            earlier = enterprise_encoded.reusable(decoded.segments, enterprise_inspect.wanted_text(policy.rule_set == RULE_SET_V8))
         rescan = rescan_upload(s, snapshot.data, state.revision, decoded=decoded)
         winnowed, error = [], None
         if use_winnowing and not rescan.limit_exceeded:
@@ -96,7 +100,8 @@ def run_scan(s, principal, filename, snapshot, decoded: Decoded | None = None, *
             else:
                 decision, enterprise_evidence = enterprise_inspect.evaluate(
                     s, snapshot.data, state.revision, legacy_policy, decision, source_enabled=source_enabled,
-                    filename=filename, document_extractor=document_extractor if principal.role != "VISITOR" else None)
+                    filename=filename, document_extractor=document_extractor if principal.role != "VISITOR" else None,
+                    earlier=earlier)
                 evidence = [*evidence, *enterprise_evidence]
         detection = detection.model_copy(update={"profiles": [*detection.profiles, *evidence]})
     else:

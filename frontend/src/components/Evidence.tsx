@@ -5,6 +5,7 @@ import { Hash, Status } from "./ui";
 import { CoverageBar } from "./CoverageBar";
 import {
   CDC_PROFILE,
+  PicturesNotice,
   WINNOWING_PROFILE,
   canaryMatches,
   coverageShare,
@@ -52,6 +53,7 @@ export function Evidence({ scan }: { scan: ScanView }) {
             "Review the recorded policy decision."}
         </p>
       </div>
+      <PicturesNotice scan={scan} />
       <div className="evidence-meta">
         <div>
           <span>File size</span>

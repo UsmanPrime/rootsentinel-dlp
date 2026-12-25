@@ -18,6 +18,18 @@ def use_backend(backend):
         active_backend.reset(token)
 
 
+class BackendMiddleware:
+    """Select the backend for a request. It passes the request and the response through untouched, because a wrapper
+    around the response changes which delivery record is written when a client leaves."""
+
+    def __init__(self, app, backend):
+        self.app, self.backend = app, backend
+
+    async def __call__(self, scope, receive, send):
+        with use_backend(self.backend):
+            await self.app(scope, receive, send)
+
+
 def validate_backend(backend):
     if backend not in ("python", "native"):
         raise ValueError("Live CDC backend must be python or native")

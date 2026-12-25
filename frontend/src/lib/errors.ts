@@ -40,6 +40,12 @@ const messages: Record<string, string> = {
     "Complete winnowing fingerprints for every active asset before selecting this policy.",
   VISITOR_FIXTURES_UNAVAILABLE:
     "The public demonstration fixtures are unavailable.",
+  SOURCE_UNINDEXED_CONFIRMATION_REQUIRED:
+    "The number of assets without a source profile is not confirmed or has changed. Review it and confirm again.",
+  SOURCE_BACKFILL_REQUIRED:
+    "Complete the source profile of every asset that already had one before selecting this policy.",
+  ENTERPRISE_POLICY_DISABLED:
+    "This server does not offer the additional rule sets. Select another rule set.",
   POLICY_VERSION_CONFLICT:
     "The policy changed while you were editing. Refresh and review the active version.",
   INCIDENT_VERSION_CONFLICT:
@@ -139,6 +145,26 @@ export const reasonText: Record<string, string> = {
     "This format or archive member requires unsupported inspection. Release is unavailable.",
   INSPECTION_ENCRYPTED:
     "Encrypted content could not be inspected. Release is unavailable.",
+  INSPECTION_BLOCK_THRESHOLD_MET:
+    "Fixed blocks in one inspected view met the policy threshold.",
+  INSPECTION_CDC_THRESHOLD_MET:
+    "Content-defined chunks in one inspected view met the policy threshold.",
+  SOURCE_INSPECTION_MALFORMED:
+    "The Python source could not be parsed, so it was not compared. Release is unavailable.",
+  SOURCE_INSPECTION_EXHAUSTED:
+    "The Python source is too large or too deeply nested to compare. Release is unavailable.",
+  DOCUMENT_MALFORMED:
+    "The document is damaged or has an unexpected structure. Release is unavailable.",
+  DOCUMENT_UNSUPPORTED:
+    "The document holds content that the reader cannot account for. Release is unavailable.",
+  DOCUMENT_INCOMPLETE:
+    "The document could not be read completely. Release is unavailable.",
+  DOCUMENT_EXHAUSTED:
+    "Reading the document reached a limit. Release is unavailable.",
+  DOCUMENT_ENCRYPTED:
+    "The document is encrypted and could not be read. Release is unavailable.",
+  DOCUMENT_UNAVAILABLE:
+    "The document reader is not available. Release is unavailable.",
   SOURCE_FINGERPRINT_MATCH:
     "Distinct Python fingerprints and token coverage met the policy thresholds for a protected version.",
   SOURCE_BACKFILL_REQUIRED:

@@ -49,6 +49,14 @@ class PolicyInput(Schema):
     # Only with rs-policy-v2, rs-policy-v3 and rs-policy-v4. Omitted: the previous value, or the documented default.
     cdc_threshold: int | None = Field(default=None, ge=1, le=10485760, strict=True)
     winnowing_threshold: int | None = Field(default=None, ge=128, le=2097152, strict=True)
+    # Only with rs-policy-v8, and required there unless it is zero: the current assets that have no source profile.
+    confirm_unindexed_assets: int | None = Field(default=None, ge=0, strict=True)
+
+
+class PolicyOptionsView(Schema):
+    """What an administrator can select on this server."""
+    rule_sets: list[str]
+    unindexed_assets: int | None  # current assets that rs-policy-v8 cannot compare as source; None when it is not on offer
 
 
 class PolicyView(Schema):
@@ -61,6 +69,8 @@ class PolicyView(Schema):
     rule_set: str = "rs-policy-v1"
     cdc_threshold: int | None = None
     winnowing_threshold: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Only in the answer to a change that selects rs-policy-v8.
+    unindexed_assets: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProfileView(Schema):
@@ -233,6 +243,8 @@ class ProfileEvidence(Schema):
     encoding: EncodingInfo | None = Field(default=None, exclude_if=lambda value: value is None)
     transform: TransformInfo | None = Field(default=None, exclude_if=lambda value: value is None)
     view: ContentViewInfo | None = Field(default=None, exclude_if=lambda value: value is None)
+    # rs-policy-v7 and later: different pictures that were matched by their bytes only. Nothing read what they show.
+    uninspected_images: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DetectionView(Schema):

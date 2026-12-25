@@ -127,6 +127,7 @@ instruction, DS031 a file path mistaken for a secret, DS026 no `HEALTHCHECK`). A
 | `ROOTSENTINEL_RETENTION_SECONDS` | 1 to 900 | 900 |
 | `ROOTSENTINEL_MAX_UPLOAD_BYTES` | 1024 to 2097152 (default 1 MiB; startup refuses a larger value) | 1048576 (1 MiB) |
 | `ROOTSENTINEL_TRANSFER_RATE_PER_MINUTE` | per account, 1 to 120 (default 30) | 10 |
+| `ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED` | `true` offers the rule sets [`rs-policy-v7` and `rs-policy-v8`](policy-spec.md#rs-policy-v7-and-rs-policy-v8) to administrators; any other value or unset is off. It selects nothing by itself | unset |
 | `ROOTSENTINEL_VISITOR_MODE_ENABLED` | `true` turns on [visitor mode](visitor-mode.md); any other value or unset is off | `true` in `render.yaml` |
 | `ROOTSENTINEL_VISITOR_ENTRIES_PER_IP_HOUR`, `..._MAX_CONCURRENT`, `..._SESSIONS_PER_DAY`, `..._SCANS_PER_SESSION`, `..._UPLOAD_BYTES`, `..._AUDIT_CEILING` | visitor caps, each with a hard bound checked at startup | defaults 6, 10, 30, 3, 65536, 14000 |
 | `ROOTSENTINEL_TRANSPARENCY_KEY_FILE` | private Ed25519 key file that signs audit tree heads; a separate file from the audit keyring | set by the image; the entrypoint fills it from the secret file `transparency-key.json` |

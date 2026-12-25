@@ -239,10 +239,16 @@ export type Overview = {
 export type PolicyInput = {
   "block_enabled"?: boolean;
   "cdc_threshold"?: (number | null);
+  "confirm_unindexed_assets"?: (number | null);
   "expected_version": string;
   "rule_set"?: ("rs-policy-v1" | "rs-policy-v2" | "rs-policy-v3" | "rs-policy-v4" | "rs-policy-v5" | "rs-policy-v6" | "rs-policy-v7" | "rs-policy-v8" | null);
   "threshold"?: number;
   "winnowing_threshold"?: (number | null);
+};
+
+export type PolicyOptionsView = {
+  "rule_sets": Array<string>;
+  "unindexed_assets": (number | null);
 };
 
 export type PolicyPage = {
@@ -260,6 +266,7 @@ export type PolicyView = {
   "number": number;
   "rule_set"?: string;
   "threshold": number;
+  "unindexed_assets"?: (number | null);
   "winnowing_threshold"?: (number | null);
 };
 
@@ -269,6 +276,7 @@ export type ProfileEvidence = {
   "matches": Array<ProfileMatch>;
   "profile_id": string;
   "transform"?: (TransformInfo | null);
+  "uninspected_images"?: (number | null);
   "view"?: (ContentViewInfo | null);
 };
 

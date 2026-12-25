@@ -4,7 +4,7 @@ from .canaries import CANARY_ID
 from .errors import DomainError, Indeterminate
 from .models import PolicyVersion
 from .registry import lock_state
-from .schemas import DecisionView, DetectionView, PolicyInput, PolicyView
+from .schemas import DecisionView, DetectionView, PolicyInput, PolicyOptionsView, PolicyView
 
 # A rule set is a versioned evaluator. It names the detection profiles a scan must evaluate. A policy version
 # stores the rule set it was written for, so an old policy is always judged by its own rules.
@@ -33,7 +33,7 @@ MIN_WINNOWING_DIGESTS = 4
 
 
 def policy_view(policy) -> PolicyView:
-    return PolicyView(**{k: getattr(policy, k) for k in PolicyView.model_fields})
+    return PolicyView(**{k: getattr(policy, k) for k in PolicyView.model_fields if k != "unindexed_assets"})
 
 
 def valid_threshold(value) -> bool:
@@ -186,7 +186,9 @@ def new_policy(s, state, previous, actor_id, *, threshold, block_enabled, rule_s
     return new
 
 
-def change_policy(s, principal, request: PolicyInput, *, enterprise_enabled=False):
+def change_policy(s, principal, request: PolicyInput, *, enterprise_enabled=False, confirmation=False):
+    """``confirmation`` is set for a request of a person: selecting rs-policy-v8 then needs the number of assets that it
+    cannot compare as source. The evaluation scripts build their own registry and call this directly."""
     principal.require("ADMIN")
     state = lock_state(s)
     previous = active_policy(s, state)
@@ -197,6 +199,17 @@ def change_policy(s, principal, request: PolicyInput, *, enterprise_enabled=Fals
         raise DomainError("ENTERPRISE_POLICY_DISABLED", 409)
     if target == RULE_SET_V8 and source_registry.readiness(s, state.revision).missing_version_ids:
         raise DomainError("SOURCE_BACKFILL_REQUIRED", 409)
+    unindexed = source_registry.unindexed(s) if target == RULE_SET_V8 else None
+    if unindexed is None and request.confirm_unindexed_assets is not None:
+        raise DomainError("INVALID_REQUEST", 422)
+    if confirmation and unindexed and request.confirm_unindexed_assets != unindexed:
+        raise DomainError("SOURCE_UNINDEXED_CONFIRMATION_REQUIRED", 409)
     return policy_view(new_policy(s, state, previous, principal.id, threshold=request.threshold,
         block_enabled=request.block_enabled, rule_set=request.rule_set, cdc_threshold=request.cdc_threshold,
-        winnowing_threshold=request.winnowing_threshold))
+        winnowing_threshold=request.winnowing_threshold)).model_copy(update={"unindexed_assets": unindexed})
+
+
+def policy_options(s, principal, *, enterprise_enabled=False):
+    principal.require("ADMIN")
+    return PolicyOptionsView(rule_sets=[name for name in RULE_SETS if enterprise_enabled or name not in ENTERPRISE_RULE_SETS],
+                             unindexed_assets=source_registry.unindexed(s) if enterprise_enabled else None)

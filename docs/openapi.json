@@ -1261,6 +1261,18 @@
             ],
             "title": "Cdc Threshold"
           },
+          "confirm_unindexed_assets": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm Unindexed Assets"
+          },
           "expected_version": {
             "title": "Expected Version",
             "type": "string"
@@ -1311,6 +1323,36 @@
           "expected_version"
         ],
         "title": "PolicyInput",
+        "type": "object"
+      },
+      "PolicyOptionsView": {
+        "additionalProperties": false,
+        "description": "What an administrator can select on this server.",
+        "properties": {
+          "rule_sets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rule Sets",
+            "type": "array"
+          },
+          "unindexed_assets": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unindexed Assets"
+          }
+        },
+        "required": [
+          "rule_sets",
+          "unindexed_assets"
+        ],
+        "title": "PolicyOptionsView",
         "type": "object"
       },
       "PolicyPage": {
@@ -1391,6 +1433,17 @@
             "title": "Threshold",
             "type": "integer"
           },
+          "unindexed_assets": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unindexed Assets"
+          },
           "winnowing_threshold": {
             "anyOf": [
               {
@@ -1451,6 +1504,17 @@
                 "type": "null"
               }
             ]
+          },
+          "uninspected_images": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uninspected Images"
           },
           "view": {
             "anyOf": [
@@ -7781,6 +7845,149 @@
           }
         ],
         "summary": "Policies"
+      }
+    },
+    "/api/v1/policies/options": {
+      "get": {
+        "description": "The rule sets this server offers, and what rs-policy-v8 would not compare. The policy page reads it when needed.",
+        "operationId": "available_policies_api_v1_policies_options_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyOptionsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Available Policies"
       }
     },
     "/api/v1/scans": {

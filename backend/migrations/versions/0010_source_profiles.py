@@ -39,7 +39,7 @@ def upgrade():
 def downgrade():
     bind = op.get_bind()
     if bind.execute(sa.text("SELECT 1 FROM asset_source_profiles LIMIT 1")).first() or bind.execute(
-            sa.text("SELECT 1 FROM policy_versions WHERE rule_set = 'rs-policy-v8' LIMIT 1")).first():
+            sa.text("SELECT 1 FROM policy_versions WHERE rule_set IN ('rs-policy-v7', 'rs-policy-v8') LIMIT 1")).first():
         raise RuntimeError("Migration 0010 is required to retain source fingerprint and policy history")
     op.drop_table("asset_source_digests")
     op.drop_table("asset_source_profiles")

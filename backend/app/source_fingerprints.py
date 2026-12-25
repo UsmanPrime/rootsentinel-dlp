@@ -24,6 +24,13 @@ MIN_TOKENS = 32
 MIN_COVERAGE_PERCENT = 45
 _PYTHON_SIGNAL = re.compile(rb"(?m)^(?:(?:async )?def [A-Za-z_]\w*\s*\(|class [A-Za-z_]\w*\s*[:(]|"
                             rb"from [A-Za-z_.][A-Za-z0-9_.]*[ \t]+import[ \t]+[A-Za-z_(])")
+# One of the lines above also occurs in ordinary words, so a second kind of line has to be present.
+_PYTHON_LINES = tuple(re.compile(pattern) for pattern in (
+    rb"(?m)^(?:async )?def [A-Za-z_]\w*[ \t]*\(", rb"(?m)^class [A-Za-z_]\w*[ \t]*[:(]",
+    rb"(?m)^from [A-Za-z_.][A-Za-z0-9_.]*[ \t]+import[ \t]+[A-Za-z_(]", rb"(?m)^import [A-Za-z_][\w.]*(?:[ \t]*,|[ \t]+as [A-Za-z_]|[ \t]*\r?$)",
+    rb"(?m)^[ \t]*+(?:async )?(?:def|if|elif|for|while|with|try|else|except|finally)\b[^\r\n]{0,400}:[ \t]{0,8}\r?$",
+    rb"(?m)^[ \t]++(?:return|raise|yield|await|pass|break|continue)\b", rb"(?m)^[^\r\n]{0,400}?\)[^\r\n:]{0,80}:[ \t]{0,8}return\b",
+    rb"(?m)^[ \t]*+[A-Za-z_][\w.]*+[ \t]{0,8}(?:[-+*/%|&^]|//|\*\*|>>|<<)?=[ \t]{0,8}[^\s=]", rb"(?m)^[ \t]*+@[A-Za-z_]"))
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPLEX_SCOPE = (*_FUNCTION, ast.ClassDef, ast.Lambda, ast.Global, ast.Nonlocal, ast.comprehension,
                   ast.ExceptHandler, ast.Match, ast.Import, ast.ImportFrom)
@@ -59,7 +66,14 @@ class SourceMatch:
 
 
 def looks_like_python(data: bytes) -> bool:
-    return _PYTHON_SIGNAL.search(data) is not None
+    if _PYTHON_SIGNAL.search(data) is None:
+        return False
+    found = 0
+    for line in _PYTHON_LINES:
+        found += line.search(data) is not None
+        if found == 2:
+            return True
+    return False
 
 
 def _digest(domain: str, value) -> str:
@@ -162,7 +176,7 @@ def fingerprint(data: bytes, *, language="python") -> Fingerprint:
         tokens, spans = _token_spans(text, aliases)
     except (SyntaxError, UnicodeError, tokenize.TokenError, ValueError):
         raise Indeterminate("SOURCE_INSPECTION_MALFORMED") from None
-    except RecursionError:
+    except (RecursionError, MemoryError):  # the parser reports source that is nested too deeply as a memory error
         raise Indeterminate("SOURCE_INSPECTION_EXHAUSTED") from None
     return Fingerprint(len(tokens), _windows(tokens, spans), structures)
 

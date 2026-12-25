@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
 
 from . import source_fingerprints as source
@@ -31,6 +31,16 @@ def readiness(s, revision):
         raise Indeterminate("SOURCE_INSPECTION_EXHAUSTED")
     return check_readiness(source.PROFILE_ID, revision, (current for current, _ in rows),
                            (indexed for _, indexed in rows if indexed is not None))
+
+
+def unindexed(s):
+    """The number of current assets that never had a source profile for their current version. rs-policy-v8 cannot
+    recognise a renamed copy of them, and nothing else in a decision says so."""
+    indexed = select(AssetSourceProfile.version_id).where(AssetSourceProfile.version_id == AssetVersion.id,
+                                                          AssetSourceProfile.profile_id == source.PROFILE_ID).exists()
+    return s.scalar(select(func.count()).select_from(Asset).join(AssetVersion, (AssetVersion.asset_id == Asset.id)
+                                                                 & (AssetVersion.number == Asset.current_version))
+                    .where(Asset.retired.is_(False), Asset.synthetic.is_(False), ~indexed))
 
 
 def backfill(s, actor, asset_id, version_number, data):
