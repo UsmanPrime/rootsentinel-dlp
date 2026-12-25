@@ -301,7 +301,7 @@ are scoped to local runs.
 
 ## rs-policy-v7 and rs-policy-v8
 
-Both rule sets are off by default. The server offers them only when `ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED` is exactly
+Both rule sets are off by default. The server offers them only when `ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED` is
 `true`, and an administrator then has to create a policy version that names one. The hosted demo does not set the flag.
 `GET /api/v1/policies/options` tells an administrator which rule sets are on offer. If the flag is removed while one of them
 is active, every scan and release is refused with `ENTERPRISE_POLICY_DISABLED` until the administrator selects v1 to v6. The
@@ -316,16 +316,19 @@ derivation is as follows.
 |---|---|
 | gzip, tar and ZIP, also inside each other | Each member is a view |
 | UTF-16 with or without a byte order mark, CRLF, decomposed accents | The normalized text is a view |
-| A whole view in hexadecimal or Base32, on one line or in lines of any equal length, with or without a final line break | The decoded bytes are a view |
+| A whole view in hexadecimal or Base32, on one line or in lines of any equal length. A UTF-8 byte order mark, blanks around the content or around a line, and lower case Base32 are accepted | The decoded bytes are a view |
+| A whole view in hexadecimal in lines of different lengths, when the first line has 16 to 256 characters | The decoded bytes are a view |
+| A hexadecimal value of at least 48 characters or a Base32 value of at least 39 characters inside other text, for example after a label. It may continue on the next lines, and the padding of Base32 may be missing | The decoded bytes are matched. A value that matches nothing never holds the file. From 256 decoded bytes on, a result that can be opened is a view as well |
 | Base64 of at least 32 characters anywhere in a view | The decoded bytes are matched. If they can be opened, for example an archive or UTF-16 text, they are a view as well |
-| A canary token that is split by spaces or invisible characters | The repaired token is checked against the registered tokens |
+| A canary token that is split by one space or one line break | The repaired token is checked against the registered tokens |
 | PDF, Word and PNG | Held with `INSPECTION_UNSUPPORTED`, because this server has no document reader |
 | JPEG, GIF, TIFF, WebP, BMP, AVIF and HEIF | Matched by their bytes and allowed. The evidence has an `rs-uninspected-pictures-v1` entry with the number of different pictures in `uninspected_images`, and the interface shows it |
 
 One inspection may use 4 MiB of derived content, a depth of 4, 96 views, 48 MiB of work, 4,096 evidence entries and 4 seconds.
 Reaching a limit gives `INSPECTION_EXHAUSTED`, and nothing is released. Hexadecimal or Base32 text that is damaged, or that can
 be read as both, is held when its lines have the usual length of 16 to 256 characters. Shorter damaged text and text that
-only contains digits is ordinary text.
+only contains digits is ordinary text. When the content has other characters as well, it is held only if its first line and
+more than half of the content or of the lines look like an encoding, so one hash or long number above ordinary text is allowed.
 
 V8 adds the profile `rs-python-source-v1`. It parses Python 3.12 source without running it and compares token fingerprints in
 which local names are left out. A text is treated as source when its name ends in `.py` or `.pyw`, or when it has a line that
@@ -339,12 +342,16 @@ number is not zero, the request must repeat it in `confirm_unindexed_assets`; ot
 
 | Not found or not checked | Reason |
 |---|---|
-| Hexadecimal or Base32 after a label, inside other text, or in lines of different lengths | Only a whole view is decoded |
+| A hexadecimal or Base32 value inside other text whose first line has fewer than 16 characters, that is shorter than the limits above, or whose lines have a prefix such as `>` | It looks like ordinary words and numbers |
+| A protected file, other than a canary, in a Base32 value with letters or digits directly in front of it, or in a hexadecimal value with two or more | The start of the value is not known. A canary is found at every start |
+| A short value that holds UTF-16 text or an archive below 256 bytes | It is matched by its bytes and not opened |
+| One damaged value as the whole file, for example Base32 with a letter in front | Held, not blocked |
+| Hexadecimal as separate byte pairs, such as `de ad be ef`, or with `0x` in front | Not decoded |
 | Base64 shorter than 32 characters, or split by foreign characters | As under v4 |
 | Several Base64 pieces of one protected file inside an archive or another encoding | Each piece is judged on its own there. The combination per depth of v4 applies to the original upload |
 | Base85, uuencode, quoted-printable, UTF-32, URL encoding, raw zlib or Brotli data, bzip2, xz, 7z and RAR content | Not decoded. Archives of the last four kinds are held |
 | UTF-16 without a byte order mark whose first 128 bytes do not show the pattern of Latin text | The byte order is estimated from the start of the view |
-| A PDF that has other bytes before its header and no `.pdf` name | A format is recognized by its first bytes or by the file name |
+| A PDF or PNG that has other bytes before its header and no matching file name | A format is recognized by its first bytes or by the file name. Such a PNG is neither held nor counted as a picture |
 | Text that is visible in a picture | Pictures are counted, not read |
 | Content in the extra fields of a ZIP entry that v6 accepts, such as timestamps | The fields are checked for their kind, not searched |
 | Encrypted content | Held |
@@ -371,6 +378,7 @@ service that connects it. It accepts a file only when every byte is accounted fo
 | Content after the last end marker of a PDF, between its objects, or after the end of a compressed stream | Readable comments are reported as text |
 | A PDF with pictures, forms, scripts, attachments, earlier versions, unmapped fonts, or a filter other than Flate, ASCII85 and ASCIIHex | An older file that uses LZW is also held |
 | A PNG with bytes after its end, text, camera data, a colour profile or an unknown part | Some screenshot tools add these. Saving the picture again without them helps |
+| A PNG whose palette, histogram or transparency has a wrong size or place, or a palette in a picture that does not use one | Such parts could carry other content. Data can still be hidden in the pixels |
 | A Word file with pictures, objects, macros, linked content, or data in a directory entry | |
 
 The names, attributes and text of the parts that describe a Word file are reported with the additional text. Text recognition

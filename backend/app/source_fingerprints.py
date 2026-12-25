@@ -29,7 +29,7 @@ _PYTHON_LINES = tuple(re.compile(pattern) for pattern in (
     rb"(?m)^(?:async )?def [A-Za-z_]\w*[ \t]*\(", rb"(?m)^class [A-Za-z_]\w*[ \t]*[:(]",
     rb"(?m)^from [A-Za-z_.][A-Za-z0-9_.]*[ \t]+import[ \t]+[A-Za-z_(]", rb"(?m)^import [A-Za-z_][\w.]*(?:[ \t]*,|[ \t]+as [A-Za-z_]|[ \t]*\r?$)",
     rb"(?m)^[ \t]*+(?:async )?(?:def|if|elif|for|while|with|try|else|except|finally)\b[^\r\n]{0,400}:[ \t]{0,8}\r?$",
-    rb"(?m)^[ \t]++(?:return|raise|yield|await|pass|break|continue)\b", rb"(?m)^[^\r\n]{0,400}?\)[^\r\n:]{0,80}:[ \t]{0,8}return\b",
+    rb"(?m)^[ \t]++(?:return|raise|yield|await|pass|break|continue)\b", rb"\)[^\r\n:)]{0,80}:[ \t]{0,8}return\b",
     rb"(?m)^[ \t]*+[A-Za-z_][\w.]*+[ \t]{0,8}(?:[-+*/%|&^]|//|\*\*|>>|<<)?=[ \t]{0,8}[^\s=]", rb"(?m)^[ \t]*+@[A-Za-z_]"))
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPLEX_SCOPE = (*_FUNCTION, ast.ClassDef, ast.Lambda, ast.Global, ast.Nonlocal, ast.comprehension,

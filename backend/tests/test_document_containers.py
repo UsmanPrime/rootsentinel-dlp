@@ -135,6 +135,8 @@ def engine(monkeypatch):
 def test_an_ordinary_png_reaches_the_reader(engine):
     ordinary = (PNG_FILE, picture(), picture(chunk(b"gAMA", bytes(4)), chunk(b"sRGB", b"\0"), chunk(b"pHYs", bytes(9))),
                 picture(chunk(b"PLTE", bytes(6)), chunk(b"tRNS", b"\0"), colour=3, depth=1), picture(colour=6, depth=16),
+                picture(chunk(b"PLTE", bytes(6)), chunk(b"hIST", bytes(4)), colour=3, depth=1),
+                picture(chunk(b"tRNS", bytes(2)), colour=0), picture(chunk(b"tRNS", bytes(6))),
                 picture(colour=0, width=1, height=1, interlace=1, rows=b"\0\0"), picture(after=[chunk(b"tIME", bytes(7))]))
     for data in ordinary:
         assert extract("ocr-png", data) == b"Synthetic words\n"
@@ -151,6 +153,14 @@ ALTERED = {
     "more rows than declared": picture(rows=b"\0" * 20 + HIDDEN), "fewer rows": picture(rows=b"\0" * 9), "no end": PNG_FILE[:-12],
     "end with content": picture()[:-12] + chunk(b"IEND", HIDDEN), "two headers": picture(chunk(b"IHDR", picture()[16:29])),
     "split pixels": picture(after=[chunk(b"sRGB", b"\0"), chunk(b"IDAT", b"")]), "wrong depth": picture(depth=4),
+    "palette of a true colour picture": picture(chunk(b"PLTE", (HIDDEN * 99)[:768])), "histogram": picture(chunk(b"hIST", (HIDDEN * 99)[:512])),
+    "palette after the pixels": picture(colour=3, after=[chunk(b"PLTE", bytes(6))]), "no palette": picture(colour=3),
+    "palette of a wrong size": picture(chunk(b"PLTE", bytes(7)), colour=3), "palette beyond the depth": picture(chunk(b"PLTE", bytes(9)), colour=3, depth=1),
+    "long transparency": picture(chunk(b"tRNS", (HIDDEN * 99)[:256])),
+    "transparency beyond the palette": picture(chunk(b"PLTE", bytes(6)), chunk(b"tRNS", bytes(3)), colour=3, depth=1),
+    "transparency with an alpha channel": picture(chunk(b"tRNS", bytes(2)), colour=6),
+    "transparency before the palette": picture(chunk(b"tRNS", b"\0"), chunk(b"PLTE", bytes(6)), colour=3, depth=1),
+    "histogram beyond the palette": picture(chunk(b"PLTE", bytes(6)), chunk(b"hIST", bytes(6)), colour=3, depth=1),
 }
 
 
