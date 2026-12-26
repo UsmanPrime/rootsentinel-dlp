@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>RootSentinel managed delivery</title>
+  <h1>Managed delivery</h1>
+  <p>Approve a staged transfer only when its file or text matches your delivery grant.</p>
+  <form id="delivery">
+    <label>Connector, grant and transfer JSON <textarea id="grant" required></textarea></label>
+    <label>Connector credential <input id="credential" type="password" required autocomplete="off"></label>
+    <label>Match a file <input id="file" type="file"></label>
+    <p id="drop">You can also drop one file here.</p>
+    <p id="selection" role="status"></p>
+    <label>Or match pasted text <textarea id="text" maxlength="2097152"></textarea></label>
+    <button>Publish managed transfer</button>
+    <button type="button" id="receipt">Check receipt</button>
+  </form>
+  <p id="result" role="status" aria-live="polite"></p>
+  <script type="module" src="delivery.js"></script>
+</html>
