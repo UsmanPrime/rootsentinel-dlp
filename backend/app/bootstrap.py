@@ -278,6 +278,9 @@ def main(argv=None) -> int:
     parser.add_argument("--accounts", type=Path, help="private JSON file of account hashes (optional)")
     args = parser.parse_args(argv)
     settings = Settings.from_environment()
+    if settings.independent_release_required:
+        print("Independent release needs an externally provisioned signer and witness; local bootstrap is disabled.", file=sys.stderr)
+        return 2
     if settings.audit_key_file is None or settings.checkpoint_root is None:
         print("Bootstrap needs the audit key file and checkpoint root to be configured.", file=sys.stderr)
         return 2

@@ -115,6 +115,8 @@ instruction, DS031 a file path mistaken for a secret, DS026 no `HEALTHCHECK`). A
 219 MB) uncompressed; the CI `container` job measures the size on every build and fails above its 258 MiB budget
 (`IMAGE_SIZE_BUDGET_MIB`).
 
+A switch is `true` or `false` in any case. Startup refuses any other value, also an empty one.
+
 | Variable | Meaning | Hosted value |
 |---|---|---|
 | `ROOTSENTINEL_MODE` | operational API enabled | `local` |
@@ -127,9 +129,10 @@ instruction, DS031 a file path mistaken for a secret, DS026 no `HEALTHCHECK`). A
 | `ROOTSENTINEL_RETENTION_SECONDS` | 1 to 900 | 900 |
 | `ROOTSENTINEL_MAX_UPLOAD_BYTES` | 1024 to 2097152 (default 1 MiB; startup refuses a larger value) | 1048576 (1 MiB) |
 | `ROOTSENTINEL_TRANSFER_RATE_PER_MINUTE` | per account, 1 to 120 (default 30) | 10 |
-| `ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED` | `true` offers the rule sets [`rs-policy-v7` and `rs-policy-v8`](policy-spec.md#rs-policy-v7-and-rs-policy-v8) to administrators; any other value or unset is off. It selects nothing by itself | unset |
-| `ROOTSENTINEL_VISITOR_MODE_ENABLED` | `true` turns on [visitor mode](visitor-mode.md); any other value or unset is off | `true` in `render.yaml` |
+| `ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED` | `true` offers the rule sets [`rs-policy-v7` and `rs-policy-v8`](policy-spec.md#rs-policy-v7-and-rs-policy-v8) to administrators; `false` or unset is off. It selects nothing by itself | unset |
+| `ROOTSENTINEL_VISITOR_MODE_ENABLED` | `true` turns on [visitor mode](visitor-mode.md); `false` or unset is off | `true` in `render.yaml` |
 | `ROOTSENTINEL_VISITOR_ENTRIES_PER_IP_HOUR`, `..._MAX_CONCURRENT`, `..._SESSIONS_PER_DAY`, `..._SCANS_PER_SESSION`, `..._UPLOAD_BYTES`, `..._AUDIT_CEILING` | visitor caps, each with a hard bound checked at startup | defaults 6, 10, 30, 3, 65536, 14000 |
+| `ROOTSENTINEL_INDEPENDENT_RELEASE_REQUIRED` | `true` refuses releases without an external signer and witness; `false` or unset is off | unset |
 | `ROOTSENTINEL_TRANSPARENCY_KEY_FILE` | private Ed25519 key file that signs audit tree heads; a separate file from the audit keyring | set by the image; the entrypoint fills it from the secret file `transparency-key.json` |
 | `ROOTSENTINEL_COMMIT` | Docker build argument: the commit `/health` reports. CI passes the Git SHA | not set on Render; the app falls back to Render's `RENDER_GIT_COMMIT` |
 
