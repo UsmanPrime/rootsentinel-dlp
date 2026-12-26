@@ -26,6 +26,18 @@ _NATIVE = (
     "test_delivery_disconnect.py::test_a_client_that_leaves_during_delivery_leaves_the_same_record[native]",
 )
 REQUIRED = {
+    "backend": ("test_base_image_imports.py::test_migrations_and_api_start_without_optional_packages", _PDF, _JWT),
+    "postgres": (
+        "test_database.py::test_postgresql_orm_normalizes_non_utc_session_timestamps[postgresql]",
+        "test_enterprise_jobs.py::test_postgres_provisioning_is_idempotent_and_preserves_existing_roles[postgresql]",
+        "test_enterprise_jobs.py::test_postgres_runtime_role_cannot_read_other_tenants[postgresql]",
+        "test_enterprise_jobs.py::test_postgres_job_fencing_and_atomic_limits_with_non_bypass_role[postgresql]",
+        "test_legacy_registry_import.py::test_legacy_import_has_a_pinned_idempotent_plan_on_an_isolated_restore[postgresql]",
+        "test_legacy_registry_import.py::test_historical_export_includes_prior_versions_and_pins_the_restore[postgresql]",
+        "test_tenant_release.py::test_concurrent_single_use_tenant_release[postgresql]",
+    ),
+    "redis": ("test_stream_wake.py::test_live_stream_recovers_early_wake_crash_expired_lease_and_duplicate[postgresql]",),
+    "native-parity": _NATIVE,
     "optional-dependencies": (_PDF, _FILES, *_CONTAINERS, _JWT, *_NATIVE),
 }
 _ENTRY = re.compile(r"(\w+)\.py::(\w+)(?:\[([\w-]+)\])?")
