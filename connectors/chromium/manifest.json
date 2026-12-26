@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "RootSentinel Managed Delivery",
+  "version": "0.1.0",
+  "action": { "default_popup": "delivery.html" },
+  "host_permissions": ["https://gateway.example.test/*"]
+}
