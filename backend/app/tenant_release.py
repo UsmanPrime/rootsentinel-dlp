@@ -1,6 +1,6 @@
 """Opt-in tenant delivery with revision fences and independently witnessed consumption."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
 import json
@@ -8,6 +8,7 @@ from time import monotonic
 from uuid import UUID
 
 from sqlalchemy import Boolean, CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .auth import digest
@@ -55,6 +56,11 @@ class PolicyChange(Base):
                         "(status = 'APPROVED' AND decided_by IS NOT NULL AND revision = base_revision + 1 AND revision IS NOT NULL))",
                         name="ck_enterprise_release_policy"),
     )
+
+
+# For each administrator. The places for a hold are apart, so no number of other proposals can keep anybody from a hold.
+ALLOW_PROPOSAL_LIMIT = 10
+HOLD_PROPOSAL_LIMIT = 3
 
 
 class TenantTransfer(Base):
@@ -107,6 +113,17 @@ def _mac(event):
     """The MAC of a stored event. An absent, null, empty or malformed one counts as missing."""
     evidence = json.loads(event).get("custody_mac")
     return evidence if well_formed(evidence) else None
+
+
+@contextmanager
+def _granted():
+    """Name the step that an operator forgot after an upgrade: a table that this role may not use, or that is not there."""
+    try:
+        yield
+    except DBAPIError as error:
+        if getattr(error.orig, "sqlstate", None) in ("42501", "42P01") or "no such table" in str(error.orig):
+            raise DomainError("RELEASE_GRANTS_MISSING", 503) from None
+        raise
 
 
 def _active(s, tenant):
@@ -172,9 +189,12 @@ class TenantRelease:
                 raise DomainError("POLICY_STALE", 409)
             if allow:
                 require_seen(s, self.tenant, seen)
-            pending = s.scalar(select(func.count()).select_from(PolicyChange).where(
-                PolicyChange.tenant_id == self.tenant, PolicyChange.status == "PENDING", PolicyChange.expires_at > stamp))
-            if pending >= 10:
+            mine = select(func.count()).select_from(PolicyChange).where(
+                PolicyChange.tenant_id == self.tenant, PolicyChange.status == "PENDING", PolicyChange.expires_at > stamp,
+                PolicyChange.requested_by == actor.user_id, PolicyChange.allow.is_(allow))
+            if not allow:  # a hold for an earlier revision can never be approved, so it takes no place
+                mine = mine.where(PolicyChange.base_revision == base_revision)
+            if s.scalar(mine) >= (ALLOW_PROPOSAL_LIMIT if allow else HOLD_PROPOSAL_LIMIT):
                 raise DomainError("POLICY_PROPOSAL_LIMIT", 429)
             row = PolicyChange(tenant_id=self.tenant, id=uid(), requested_by=actor.user_id, base_revision=base_revision,
                                allow=allow, status="PENDING", expires_at=stamp + APPROVAL_TTL)
@@ -315,6 +335,7 @@ class TenantRelease:
         with self.jobs.database.transaction() as s:
             self.jobs._scope(s, self.tenant)
             authorize(s)
+            self._require_grants(s)
             row = s.scalar(select(ReleaseAttempt).where(ReleaseAttempt.tenant_id == self.tenant)
                            .order_by(ReleaseAttempt.sequence.desc()).limit(1))
             head = json.loads(row.signed_head) if row else None
@@ -391,7 +412,15 @@ class TenantRelease:
         return tree
 
     def _mac_start(self, s):
-        return s.scalar(select(MacStart.sequence).where(MacStart.tenant_id == self.tenant))
+        with _granted():
+            return s.scalar(select(MacStart.sequence).where(MacStart.tenant_id == self.tenant))
+
+    def _require_grants(self, s):
+        """What a release needs from the grants file for the stored start of the MACs, without a release."""
+        self._mac_start(s)
+        if s.get_bind().dialect.name == "postgresql" and not s.scalar(
+                select(func.has_table_privilege(MacStart.__tablename__, "INSERT"))):
+            raise DomainError("RELEASE_GRANTS_MISSING", 503)
 
     def _committed(self, s):
         """The log at the last committed attempt. Its frontier and event must reproduce its signed root. The caller holds
@@ -539,7 +568,9 @@ class TenantRelease:
                                  event=event, signed_head=_json(head), frontier=frontier))
             if self.audit_mac is not None and self._mac_start(s) is None:
                 s.flush()
-                s.add(MacStart(tenant_id=self.tenant, sequence=head["tree_size"]))
+                with _granted():
+                    s.add(MacStart(tenant_id=self.tenant, sequence=head["tree_size"]))
+                    s.flush()
         try:
             start = monotonic()
             try:

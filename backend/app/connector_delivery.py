@@ -187,7 +187,8 @@ class ConnectorDelivery:
             return grant.scope() | dict(id=job_id, grant=token, expires_at=expires.isoformat(),
                                         sha256=job.snapshot_hash, size=job.snapshot_size)
 
-    def _authorize(self, s, job_id, transfer, connector, token, grant, origin):
+    def _authorize(self, s, job_id, transfer, connector, token, grant, origin, *, receipt=False):
+        """A browser sends no Origin with the GET of its extension, so only a ``receipt`` check may come without one."""
         when = self.jobs._time(s)
         row = require_delivery_connector(s, self.tenant, connector, token, when)
         entry = s.get(ConnectorGrant, (self.tenant, job_id))
@@ -196,7 +197,7 @@ class ConnectorDelivery:
             raise DomainError("CONNECTOR_DELIVERY_DENIED", 403)
         route = self._route(row, entry.destination, entry.operation)
         if (not compare_digest(entry.route_digest, route.fingerprint)
-                or (route.browser_origin is not None and origin != route.browser_origin)):
+                or (route.browser_origin is not None and origin != route.browser_origin and not (receipt and origin is None))):
             raise DomainError("CONNECTOR_DESTINATION_DENIED", 403)
         if transfer is not None:
             session = s.get(EnterpriseSession, (self.tenant, transfer.session_digest))
@@ -296,10 +297,10 @@ class ConnectorDelivery:
             raise DomainError("CONNECTOR_DELIVERY_DENIED", 403)
         with self.jobs.database.transaction() as s:
             self.jobs._scope(s, self.tenant)
-            self._authorize(s, job_id, None, connector, token, grant, origin)
+            self._authorize(s, job_id, None, connector, token, grant, origin, receipt=True)
             self.release._lock(s)
             s.expire_all()  # the state may have changed before the lock
-            entry, route = self._authorize(s, job_id, None, connector, token, grant, origin)
+            entry, route = self._authorize(s, job_id, None, connector, token, grant, origin, receipt=True)
             return self._observe(s, entry, route)
 
     def report_pickup(self, job_id, connector, authorization, grant, receipt, signature):

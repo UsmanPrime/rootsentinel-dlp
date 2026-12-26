@@ -359,3 +359,32 @@ def test_tenant_structured_worker_keeps_new_indicators_and_derived_matches_scope
     lease = jobs.claim(legacy_worker_result)
     jobs.finish(lease, "ALLOW")
     assert admin.get(PREFIX + "/jobs/" + legacy_worker_result.job_id).json()["decision"] == "INDETERMINATE"
+
+
+def test_a_failed_sign_in_returns_to_the_page_with_a_fixed_reason(tenants, monkeypatch):
+    client = tenants[5](tenants[0], "analyst")
+    callback, browser = PREFIX + "/auth/oidc/callback", {"Accept": "text/html,application/xhtml+xml"}
+    outside = "https://outside.example/"
+    session = client.cookies[SESSION]
+
+    def back(params):
+        answer = client.get(callback, params=params, headers=browser)
+        assert answer.status_code == 303 and "set-cookie" not in answer.headers and not answer.content
+        return answer.headers["location"]
+
+    # Nothing that the caller sends is part of the address, and the address is always on this site.
+    for params in ({"error": "access_denied", "error_description": outside}, {"state": outside, "code": outside}, {"sign_in": outside},
+                   {"redirect_uri": outside}, {"next": "//outside.example"}, {"iss": outside, "state": "a", "code": "b"}, {}):
+        assert back(params) == "/enterprise?sign_in=failed", params
+    for code, status, word in (("TENANT_ACCESS_DENIED", 403, "not_a_member"), ("ENTERPRISE_RATE_LIMIT", 429, "busy"),
+                               ("OIDC_UNAVAILABLE", 503, "unavailable"), ("OIDC_EXCHANGE_FAILED", 401, "failed"),
+                               (outside, 401, "failed")):
+        def refuse(*_args, **_kwargs):
+            raise DomainError(code, status)
+
+        monkeypatch.setattr(OidcFlow, "complete", refuse)
+        assert back({"state": "a", "code": "b"}) == "/enterprise?sign_in=" + word
+        # A program that asks for no page still gets the status and the code.
+        plain = client.get(callback, params={"state": "a", "code": "b"})
+        assert (plain.status_code, plain.json()["error"]["code"]) == (status, code)
+    assert client.cookies[SESSION] == session and client.get(PREFIX + "/session").status_code == 200

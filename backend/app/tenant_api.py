@@ -128,6 +128,12 @@ def paged(response, page):
     return page
 
 
+# What a person sees after a failed sign in. The page knows these words, and nothing from the request is ever passed on.
+SIGN_IN_FAILED = "/enterprise?sign_in=failed"
+SIGN_IN_RETURNS = {"TENANT_ACCESS_DENIED": "/enterprise?sign_in=not_a_member", "ENTERPRISE_RATE_LIMIT": "/enterprise?sign_in=busy",
+                   "OIDC_UNAVAILABLE": "/enterprise?sign_in=unavailable"}
+
+
 def _job(result):
     from .tenant_history_match import PROFILE as HISTORY_PROFILE
 
@@ -290,11 +296,17 @@ def create_tenant_app(flow: OidcFlow, scratch: Path, *, frontend: Path | None = 
     @app.get(PREFIX + "/auth/oidc/callback")
     def callback(request: Request):
         params = request.query_params
-        # Never echo authorization parameters and never accept duplicate or response-mix-up fields.
-        if set(params) - {"state", "code", "iss", "session_state"} or any(len(params.getlist(key)) != 1 for key in params) \
-                or ("iss" in params and params["iss"] != flow.config.issuer):
-            raise DomainError("OIDC_STATE_INVALID", 401)
-        session = flow.complete(params.get("state"), params.get("code"), request.cookies.get(BINDING), peer=peer(request))
+        try:
+            # Never echo authorization parameters and never accept duplicate or response-mix-up fields.
+            if set(params) - {"state", "code", "iss", "session_state"} or any(len(params.getlist(key)) != 1 for key in params) \
+                    or ("iss" in params and params["iss"] != flow.config.issuer):
+                raise DomainError("OIDC_STATE_INVALID", 401)
+            session = flow.complete(params.get("state"), params.get("code"), request.cookies.get(BINDING), peer=peer(request))
+        except DomainError as error:
+            if "text/html" not in request.headers.get("accept", ""):
+                raise
+            jobs.metrics.refusal(error.code)
+            return RedirectResponse(SIGN_IN_RETURNS.get(error.code, SIGN_IN_FAILED), status_code=303)
         result = RedirectResponse("/enterprise", status_code=303)
         result.delete_cookie(BINDING, secure=True, httponly=True, samesite="lax")
         result.set_cookie(SESSION, session.token, max_age=SESSION_SECONDS, path="/", secure=True,

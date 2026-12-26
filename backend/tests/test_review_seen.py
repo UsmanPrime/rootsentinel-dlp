@@ -23,8 +23,8 @@ def decide(client, proposal, page, approved=True):
     return client.post(f"{PROPOSALS}/{proposal}/decision", json={"approved": approved, "seen_action": page["newest_action"]})
 
 
-def refused(answer, code="CHANGES_NOT_SEEN"):
-    assert (answer.status_code, answer.json()["error"]["code"]) == (409, code), answer.text
+def refused(answer, code="CHANGES_NOT_SEEN", status=409):
+    assert (answer.status_code, answer.json()["error"]["code"]) == (status, code), answer.text
 
 
 @pytest.fixture
@@ -266,3 +266,30 @@ def test_the_blocked_file_stays_blocked_in_the_reported_order(delivery):
     retire(owner, asset)
     refused(propose(reviewer, page))
     assert upload(owner, "/transfers", PROTECTED, str(uuid4())).json()["error"]["code"] == "TENANT_RELEASE_POLICY_HOLD"
+
+
+def test_proposals_to_allow_release_never_use_up_the_places_for_a_hold(delivery):
+    owner, reviewer = delivery[:2]
+    page = owner.get(POLICY).json()
+    assert [propose(owner, page).status_code for _ in range(10)] == [201] * 10
+    refused(propose(owner, page), "POLICY_PROPOSAL_LIMIT", 429)
+    # Neither the other administrator nor the one with ten open proposals is kept from a hold.
+    assert propose(reviewer, page).status_code == 201
+    assert propose(owner, page, allow=False).status_code == 201
+    hold = propose(reviewer, page, allow=False)
+    assert hold.status_code == 201
+    assert decide(owner, hold.json()["id"], page).status_code == 200
+    assert owner.get(POLICY).json()["allow"] is False
+
+
+def test_holds_have_a_small_limit_of_their_own_for_each_administrator(delivery):
+    owner, reviewer = delivery[:2]
+    page = owner.get(POLICY).json()
+    holds = [propose(owner, page, allow=False) for _ in range(tenant_release.HOLD_PROPOSAL_LIMIT)]
+    assert {answer.status_code for answer in holds} == {201}
+    refused(propose(owner, page, allow=False), "POLICY_PROPOSAL_LIMIT", 429)
+    assert propose(owner, page).status_code == 201 and propose(reviewer, page, allow=False).status_code == 201
+    # A hold that was made for an earlier revision can never be approved, so it does not take a place from a new one.
+    assert decide(reviewer, holds[0].json()["id"], page).status_code == 200
+    approve(owner, reviewer, True, page["revision"] + 1)
+    assert propose(owner, owner.get(POLICY).json(), allow=False).status_code == 201

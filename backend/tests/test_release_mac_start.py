@@ -11,6 +11,7 @@ from app.crypto.log_tail import LogTail
 from app.crypto.transparency import leaf_hash
 from app.db import now
 from app.errors import DomainError
+from app.tenant_api import PREFIX
 from app.tenant_release import ReleaseAttempt
 
 from .test_enterprise_identity import idp  # noqa: F401
@@ -174,7 +175,51 @@ def test_the_migration_finds_the_number_of_an_existing_log_and_keeps_it(log, sys
     command.downgrade(system[3], "0031")
     if system[1].engine.dialect.name == "postgresql":  # until the operator applies the grants file, nothing is released
         command.upgrade(system[3], "head")
-        assert release() == (503, "ENTERPRISE_UNAVAILABLE")
+        assert release() == (503, "RELEASE_GRANTS_MISSING")
     upgrade(system, service.jobs)
     assert start(service) == 3 and service.verify_rotation()["state"] == "MATCHED"
     assert release() == (200, None)
+
+
+@pytest.mark.parametrize("missing", ["SELECT", "INSERT"])
+def test_a_missing_grant_is_named_and_the_dependency_check_shows_it(log, delivery, system, missing):
+    """SQLite has no grants, so there the table itself is out of reach."""
+    service, mac, _ = log
+    owner, _, _, scan, _, jobs = delivery
+    service.audit_mac = mac
+    postgres = system[1].engine.dialect.name == "postgresql"
+    if postgres:
+        with jobs.database.transaction() as s:
+            role = s.scalar(text("SELECT current_user"))
+        take, give = (f"{verb} {missing} ON enterprise_release_mac_starts {way} {role}" for verb, way in (("REVOKE", "FROM"), ("GRANT", "TO")))
+    elif missing == "INSERT":
+        pytest.skip("needs PostgreSQL")
+    else:
+        take = "ALTER TABLE enterprise_release_mac_starts RENAME TO out_of_reach"
+        give = "ALTER TABLE out_of_reach RENAME TO enterprise_release_mac_starts"
+
+    def change(statement):
+        with system[1].transaction() as s:
+            s.execute(text(statement))
+
+    path = scan()
+    assert owner.get(PREFIX + "/operations/dependencies").json()["healthy"] is True
+    change(take)
+    answer = owner.post(path + "/release")
+    assert (answer.status_code, answer.json()["error"]["code"]) == (503, "RELEASE_GRANTS_MISSING")
+    report = owner.get(PREFIX + "/operations/dependencies").json()
+    assert report["healthy"] is False and report["checks"]["witness"] == "RELEASE_GRANTS_MISSING"
+    change(give)
+    assert owner.get(PREFIX + "/operations/dependencies").json()["healthy"] is True
+    assert owner.post(path + "/release").status_code == 200  # the refused attempt used nothing up
+
+
+def test_another_database_error_is_not_called_a_missing_grant(log, monkeypatch):
+    service, _, _ = log
+
+    def broken(_):
+        raise DBAPIError("SELECT", {}, Exception("server closed the connection"))
+
+    with pytest.raises(DBAPIError), service.jobs.database.transaction() as s:
+        monkeypatch.setattr(s, "scalar", broken)
+        service._mac_start(s)

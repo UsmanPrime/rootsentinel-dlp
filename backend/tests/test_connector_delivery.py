@@ -12,6 +12,7 @@ from sqlalchemy import text
 from app.checkpoint_trust import CheckpointWitness, ReleaseTrust
 from app.cloud_quarantine import AzurePublication
 from app.connector_delivery import Route
+from app.enterprise_limits import SharedRateLimiter
 from app.tenant_api import PREFIX
 from app.tenant_registry import TenantRegistry
 from app.tenant_release import TenantRelease
@@ -221,6 +222,32 @@ def test_managed_browser_requires_the_pinned_extension_origin(connector_delivery
     assert refused.status_code == 403 and not sink.exists()
     response = owner.post(path, headers=headers | {"Origin": "chrome-extension://" + "a" * 32})
     assert response.status_code == 200 and (sink / (job + ".blob")).read_bytes() == CONTENT
+
+
+def test_only_the_receipt_check_works_without_an_origin(connector_delivery, monkeypatch):
+    """Chromium sends no Origin with the GET of an extension. Credential and grant are still needed, and another Origin is refused."""
+    owner, _, submit, sink, _ = connector_delivery
+    _, path, headers, job, _ = submit("BROWSER")
+    monkeypatch.setattr(SharedRateLimiter, "admit_identity", lambda *_args, **_kwargs: None)  # more checks than a minute allows
+
+    def ask(method, origin=None, **changes):
+        request = owner.build_request(method, path, headers=headers | changes)
+        del request.headers["origin"]
+        if origin is not None:
+            request.headers["origin"] = origin
+        answer = owner.send(request)
+        return answer.status_code, answer.json().get("state") or answer.json()["error"]["code"]
+
+    extension = "chrome-extension://" + "a" * 32
+    assert ask("GET") == ask("GET", extension) == (200, "NOT_STARTED")
+    assert ask("POST") == (403, "CONNECTOR_DESTINATION_DENIED") and not sink.exists()
+    assert ask("POST", extension) == (200, "PUBLISHED")
+    assert ask("GET") == (200, "PUBLISHED")
+    for origin in ("https://outside.example", "chrome-extension://" + "b" * 32, "null", "", extension + "/"):
+        assert ask("GET", origin) == (403, "CONNECTOR_DESTINATION_DENIED"), origin
+    assert ask("GET", **{"X-Delivery-Grant": "x" * 43}) == (403, "CONNECTOR_DELIVERY_DENIED")
+    assert ask("GET", **{"Authorization": "Bearer " + "x" * 43})[0] == 401
+    assert (sink / (job + ".blob")).read_bytes() == CONTENT
 
 
 def test_authenticated_smtp_relay_uses_the_configured_tls_peer_and_envelope(monkeypatch):
