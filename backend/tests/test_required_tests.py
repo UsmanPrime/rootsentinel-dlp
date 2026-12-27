@@ -57,3 +57,10 @@ def test_every_required_entry_names_a_real_test_and_the_workflow_enforces_the_li
     assert "scripts/required_tests.py optional-dependencies" in workflow
     for entry in CHECK["REQUIRED"][OPTIONAL]:
         assert f"tests/{entry.partition('::')[0]}" in workflow  # a required file that the job does not run would always fail
+
+
+def test_the_runner_enforces_the_other_gates():
+    runner = (ROOT / "scripts" / "qualify_enterprise.ps1").read_text(encoding="utf-8")
+    assert "scripts/required_tests.py" in runner and "--junitxml" in runner
+    for gate in set(CHECK["REQUIRED"]) - {"optional-dependencies"}:
+        assert f"$steps['{gate}']" in runner

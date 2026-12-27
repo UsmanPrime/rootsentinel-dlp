@@ -5,11 +5,52 @@ on:
     branches: ['enterprise/**']
   push:
     branches: ['enterprise/**']
+  workflow_dispatch:
+    inputs:
+      python_image:
+        description: Approved digest-pinned Python 3.13 image for enterprise image evidence
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  tenant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac
+        env:
+          POSTGRES_DB: rootsentinel_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ROOTSENTINEL_TEST_POSTGRES_URL: postgresql+psycopg://postgres@localhost:5432/rootsentinel_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --require-hashes -r backend/requirements-dev.lock
+      - working-directory: backend
+        run: >-
+          python -B -m pytest -q
+          tests/test_database.py tests/test_tenant_api.py tests/test_tenant_release.py
+          tests/test_tenant_snapshots.py tests/test_connector_delivery.py tests/test_document_transport.py
+          tests/test_enterprise_jobs.py tests/test_enterprise_identity.py tests/test_checkpoint_trust.py
+          tests/test_checkpoint_http.py tests/test_snapshot_connections.py tests/test_managed_connectors.py
+          tests/test_rate_order.py tests/test_transfer_slots.py tests/test_scan_process.py tests/test_time_limits.py
+          tests/test_release_frontier.py tests/test_tenant_matrix.py tests/test_listing.py
+          tests/test_quarantine_and_mac.py tests/test_embedded_pictures.py tests/test_tenant_encodings.py
+          tests/test_tenant_admin_actions.py tests/test_tenant_admission.py tests/test_admin_review.py
+          tests/test_row_security.py tests/test_pending_jobs.py tests/test_release_evidence.py
+          tests/test_mail_outside_lock.py tests/test_review_seen.py tests/test_member_limits.py
+          tests/test_release_mac_start.py
+
   optional-dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -22,7 +63,7 @@ jobs:
           python-version: '3.13'
       - run: >-
           python -m pip install --require-hashes -r backend/requirements-dev.lock -r backend/requirements-identity.lock
-          -r backend/requirements-documents.lock
+          -r backend/requirements-documents.lock -r backend/requirements-distributed.lock
       - run: python -m pip install --require-hashes -r native/cdc/requirements-build.lock
       - env:
           MATURIN_PEP517_ARGS: --locked
@@ -33,4 +74,106 @@ jobs:
           tests/test_document_worker.py tests/test_document_files.py tests/test_document_containers.py
           tests/test_cdc_native.py tests/test_cdc.py tests/test_delivery_disconnect.py tests/test_required_tests.py
           tests/test_enterprise_identity.py
+          tests/test_stream_wake.py tests/test_wake_faults.py
+      # The live Redis test needs a TLS primary with a persisted replica and stays in the attended redis gate.
       - run: python -B scripts/required_tests.py optional-dependencies "$RUNNER_TEMP/optional.xml"
+
+  release-race:
+    # 100 rounds take about five minutes, so only a manual run does them. Every push runs 20 in ci.yml.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17@sha256:0d938e975177bef9f1f61f3f9dbcf2e0aa0a139568f66d3415ed8892eb97f6ac
+        env:
+          POSTGRES_DB: rootsentinel_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ROOTSENTINEL_TEST_POSTGRES_URL: postgresql+psycopg://postgres@localhost:5432/rootsentinel_test
+      ROOTSENTINEL_RACE_ROUNDS: '100'
+      ROOTSENTINEL_RACE_CHANGE_ROUNDS: '100'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --require-hashes -r backend/requirements-dev.lock
+      - working-directory: backend
+        run: python -B -m pytest -q -ra tests/test_release_race.py
+
+  image-evidence:
+    if: github.event_name == 'workflow_dispatch' && inputs.python_image != '' && startsWith(github.ref, 'refs/heads/enterprise/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    timeout-minutes: 30
+    env:
+      PYTHON_IMAGE: ${{ inputs.python_image }}
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and identify the exact enterprise image
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PYTHON_IMAGE" =~ ^(docker\.io/library/)?python:3\.13([.a-z0-9-]*)@sha256:[a-f0-9]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/rs-evidence"
+          docker build -f docker/enterprise.Dockerfile --build-arg "PYTHON_IMAGE=$PYTHON_IMAGE" \
+            --build-arg "SOURCE_COMMIT=$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t rootsentinel-enterprise:ci .
+          docker image inspect --format '{{.Id}}' rootsentinel-enterprise:ci > "$RUNNER_TEMP/rs-evidence/image-id.txt"
+          printf '%s\n' "$GITHUB_SHA" "$PYTHON_IMAGE" > "$RUNNER_TEMP/rs-evidence/source-and-base.txt"
+          docker save rootsentinel-enterprise:ci -o "$RUNNER_TEMP/rs-evidence/image.tar"
+          (cd "$RUNNER_TEMP/rs-evidence" && sha256sum image.tar > image.sha256)
+      - name: Generate SBOM and require a clean high and critical image scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$RUNNER_TEMP/rs-evidence:/work" "$TRIVY_IMAGE" \
+            image --input /work/image.tar --format spdx-json --output /work/sbom.spdx.json
+          docker run --rm -v "$RUNNER_TEMP/rs-evidence:/work" "$TRIVY_IMAGE" \
+            image --input /work/image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 \
+            --format json --output /work/image-scan.json
+      - name: Attest the signed build subject
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/rs-evidence/image.tar
+      - name: Bind the SBOM to the same image subject
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/rs-evidence/image.tar
+          sbom-path: ${{ runner.temp }}/rs-evidence/sbom.spdx.json
+      - name: Verify the signed image and SBOM attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          subject="$RUNNER_TEMP/rs-evidence/image.tar"
+          signer="$GITHUB_REPOSITORY/.github/workflows/enterprise.yml"
+          gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" --signer-workflow "$signer" --source-digest "$GITHUB_SHA"
+          gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" --signer-workflow "$signer" \
+            --source-digest "$GITHUB_SHA" --predicate-type https://spdx.dev/Document/v2.3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-enterprise-image
+          retention-days: 7
+          path: ${{ runner.temp }}/rs-evidence/image.tar
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: enterprise-image-evidence
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/rs-evidence/*.txt
+            ${{ runner.temp }}/rs-evidence/*.json
+            ${{ runner.temp }}/rs-evidence/*.sha256

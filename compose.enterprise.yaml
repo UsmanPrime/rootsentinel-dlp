@@ -1,0 +1,96 @@
+name: rootsentinel-enterprise-local
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+# An image is named without a tag and its digest apart, so a reference that has no digest is refused.
+x-runtime: &runtime
+  <<: *hardened
+  image: ${RS_ENTERPRISE_IMAGE:?Set the name of the approved enterprise runtime image}@sha256:${RS_ENTERPRISE_IMAGE_SHA256:?Set the digest of that image}
+  init: true
+  user: "65532:65532"
+  tmpfs: ["/tmp:size=16m,noexec,nosuid,nodev,mode=1777"]
+
+services:
+  postgres:
+    <<: *hardened
+    image: ${RS_ENTERPRISE_POSTGRES_IMAGE:?Set the name of the approved PostgreSQL image}@sha256:${RS_ENTERPRISE_POSTGRES_SHA256:?Set the digest of that image}
+    user: "999:999"
+    tmpfs: ["/tmp:size=16m,noexec,nosuid,nodev,mode=1777", "/var/run/postgresql:size=1m,noexec,nosuid,nodev,uid=999,gid=999,mode=0775"]
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/private/bootstrap-password
+    volumes:
+      - ${RS_ENTERPRISE_PROVISION:?Set the private provisioning directory}/postgres:/run/private:ro
+      - ${RS_ENTERPRISE_DATA:?Set the project data directory on E}/postgres:/var/lib/postgresql/data
+    networks: [data]
+
+  api:
+    <<: *runtime
+    command: [tenant-api, --config, /run/private/config.json]
+    volumes:
+      - ${RS_ENTERPRISE_PROVISION}/api:/run/private:ro
+      - ${RS_ENTERPRISE_DATA}/jobs:/srv/jobs
+      - ${RS_ENTERPRISE_FRONTEND:?Set the directory containing the verified frontend build}:/srv/frontend:ro
+    ports:
+      - "127.0.0.1:${RS_ENTERPRISE_PORT:-8443}:${RS_ENTERPRISE_PORT:-8443}"
+    networks: [data, ingress, trust]
+
+  worker:
+    <<: *runtime
+    profiles: [worker]
+    command: [worker-once, --config, /run/private/config.json]
+    volumes:
+      - ${RS_ENTERPRISE_PROVISION}/worker:/run/private:ro
+      - ${RS_ENTERPRISE_DATA}/jobs:/srv/jobs
+    networks: [data]
+
+  stream-worker:
+    <<: *runtime
+    profiles: [distributed]
+    command: [worker-stream, --config, /run/private/config.json]
+    volumes:
+      - ${RS_ENTERPRISE_PROVISION}/stream-worker:/run/private:ro
+      - ${RS_ENTERPRISE_DATA}/stream-worker:/srv/jobs
+    networks: [data, ingress]
+
+  provision:
+    <<: *runtime
+    profiles: [provision]
+    command: [migrate, --config, /run/private/migrate.json]
+    volumes:
+      - ${RS_ENTERPRISE_PROVISION}/migration:/run/private:ro
+    networks: [data]
+
+  signer:
+    <<: *runtime
+    profiles: [synthetic-trust]
+    command: [synthetic-signer, --config, /run/private/config.json]
+    volumes:
+      - ${RS_ENTERPRISE_PROVISION}/signer:/run/private:ro
+    networks: [trust]
+
+  mac:
+    <<: *runtime
+    profiles: [synthetic-mac]
+    command: [synthetic-mac, --config, /run/private/config.json]
+    volumes:
+      - ${RS_ENTERPRISE_PROVISION}/mac:/run/private:ro
+    networks: [trust]
+
+  witness:
+    <<: *runtime
+    profiles: [synthetic-trust]
+    command: [witness, --config, /run/private/config.json]
+    volumes:
+      - ${RS_ENTERPRISE_PROVISION}/witness:/run/private:ro
+      - ${RS_ENTERPRISE_DATA}/witness:/srv/witness
+    networks: [trust]
+
+networks:
+  ingress: {}
+  data:
+    internal: true
+  trust:
+    internal: true
