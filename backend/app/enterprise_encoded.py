@@ -22,6 +22,7 @@ from .enterprise_archives import archive_kind
 from .enterprise_text import _COMBINING_UTF8, _encoded, _encoding, _valid_utf8
 from .errors import Indeterminate
 from .rescan import MAX_DEPTH, MIN_RUN, decode_layers, find_runs, variants
+from .split_canaries import holds_marker
 from .zip_inspect import ARCHIVE_MAGICS, END_MAGIC, ZIP_MAGICS
 
 
@@ -127,7 +128,7 @@ def reusable(segments, wanted=lambda data: False):
             picked.append((segment.index, True))
         elif text and wanted(data):
             picked.append((segment.index, True))
-        elif text and len(data) >= MIN_RUN and ((segment.depth == MAX_DEPTH and find_runs(data)) or has_runs(data)):
+        elif holds_marker(data) or text and len(data) >= MIN_RUN and ((segment.depth == MAX_DEPTH and find_runs(data)) or has_runs(data)):
             picked.append((segment.index, False))
         else:
             continue
@@ -181,6 +182,8 @@ class EncodedContent:
                 opened.append(pieces[index].open(inspection))
             else:
                 segment = segments[index]
+                if holds_marker(segment.data):  # the rs-policy-v4 step knows only whole canaries
+                    self.pieces[digest] = pieces[index]
                 if segment.depth == MAX_DEPTH:
                     self._search(inspection, pieces[index], segment.data, segment.depth, opened)
                 self._values(inspection, pieces[index], segment.data, segment.depth, opened)

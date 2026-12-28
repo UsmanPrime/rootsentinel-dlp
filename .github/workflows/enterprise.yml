@@ -72,7 +72,7 @@ jobs:
         run: >-
           python -B -m pytest -q -ra --junitxml "$RUNNER_TEMP/optional.xml"
           tests/test_document_worker.py tests/test_document_files.py tests/test_document_containers.py
-          tests/test_cdc_native.py tests/test_cdc.py tests/test_delivery_disconnect.py tests/test_required_tests.py
+          tests/test_printed_pdf.py tests/test_hostile_input.py tests/test_cdc_native.py tests/test_cdc.py tests/test_delivery_disconnect.py tests/test_required_tests.py
           tests/test_enterprise_identity.py
           tests/test_stream_wake.py tests/test_wake_faults.py
       # The live Redis test needs a TLS primary with a persisted replica and stays in the attended redis gate.

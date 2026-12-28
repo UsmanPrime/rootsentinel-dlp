@@ -15,7 +15,7 @@ from .schemas import ProfileEvidence, ProfileMatch, SourceMatchInfo
 from .synthetic import visitor_scope
 
 
-ROW_LIMIT = 2048
+ROW_LIMIT = 16_384
 
 
 def readiness(s, revision):

@@ -8,11 +8,10 @@ So nothing in this module refuses anything, and the caller only compares the res
 from binascii import unhexlify
 import re
 
-from .canaries import TOKEN_PREFIX
+from .split_canaries import holds_marker
 from .transforms import BASE32_ALPHABET, MIN_DECODED_BYTES
 
 
-MARKER = TOKEN_PREFIX.encode()
 MIN_HEX = 2 * MIN_DECODED_BYTES
 MIN_BASE32 = -(-8 * MIN_DECODED_BYTES // 5)
 
@@ -33,7 +32,7 @@ def _hex(symbols: bytes, first_only: bool):
     for shift in range(1 if first_only and not odd else 2):
         part = symbols[shift:]
         decoded = unhexlify(part[:len(part) & ~1])
-        if not shift or odd or MARKER in decoded:
+        if not shift or odd or holds_marker(decoded):
             yield decoded
 
 
@@ -42,7 +41,7 @@ def _base32(symbols: bytes, first_only: bool):
     for shift in range(1 if first_only else 8):
         size, unused = divmod(5 * (len(symbols) - shift), 8)
         decoded = ((value >> unused) & ((1 << 8 * size) - 1)).to_bytes(size, "big")
-        if not shift or MARKER in decoded:
+        if not shift or holds_marker(decoded):
             yield decoded
 
 
