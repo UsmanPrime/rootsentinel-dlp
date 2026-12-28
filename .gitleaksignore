@@ -3,11 +3,11 @@
 # (gitleaks dir). Format: the comment block above an entry carries 'Reason: ...' and 'Review: YYYY-MM-DD'.
 # The synthetic canary token is allowed by path and value in .gitleaks.toml, not here.
 
-# Reason: the digest is the SHA-256 of frontend/src/tokens.css in a Phase 01 evidence manifest of file digests; the generic-api-key rule fires because the JSON key contains the word tokens. It is not a credential.
-# Review: 2026-12-20
+# Reason: the value is the SHA-256 of frontend/src/tokens.css in a list of file digests from Phase 01. The rule reports it because the JSON key contains the word tokens. It is not a credential. Tested on 2026-12-27: both scans still report it without these entries.
+# Review: 2027-01-26
 docs/evidence/phase-01-final-checks.json:generic-api-key:204
 c552b217812793d19a03a521d06b9a1cdf6aa825:docs/evidence/phase-01-final-checks.json:generic-api-key:199
 
-# Reason: the match is a documentation path or anchor in the README text added by this commit, not a credential.
-# Review: 2026-12-20
+# Reason: the match is a documentation path in the README text of this commit, not a credential. The history cannot change, so the scan of the history still reports it without this entry. Tested on 2026-12-27.
+# Review: 2027-01-26
 7c45c97007f12e5f49dd9f973fd8b0d98966cc4e:README.md:generic-api-key:14
