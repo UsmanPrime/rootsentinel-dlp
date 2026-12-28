@@ -52,6 +52,7 @@ _NAMES = frozenset("""Type Pages Page Kids Count Catalog Parent MediaBox CropBox
     ParentTreeNextKey Nums MarkInfo Marked Lang ViewerPreferences Rotate Tabs Names Dests""".split())
 _SHOWN = frozenset({b"Tj", b"TJ", b"'", b'"'})
 _SHOWS = frozenset({b"Tj", b"TJ", b"'", b'"', b"Do", b"INLINE IMAGE"})
+_PAINTS = frozenset({b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"S", b"s", b"sh"})
 
 
 def _unsupported():
@@ -345,15 +346,20 @@ class _Pdf:
     def forms(self, page):
         """The form objects that a page draws. Their text is part of the page text. A picture is refused."""
         g, drawn, pending = self.g, set(), [(page.get_contents(), page.get("/Resources"), frozenset())]
+        self.shown, self.painted = [], bool(page.get("/Annots"))
         while pending:
             contents, resources, above = pending.pop()
             if contents is None:
-                raise Indeterminate("DOCUMENT_INCOMPLETE")
+                continue  # a page without content
             named = (resources.get_object().get("/XObject", {}) if resources is not None else {})
             named = named.get_object() if hasattr(named, "get_object") else named
             for operands, operator in self.operations(contents):
                 if operator == b"INLINE IMAGE":
                     raise _unsupported()
+                self.painted |= operator in _PAINTS
+                if operator in _SHOWN:
+                    self.shown += [entry for operand in operands for entry in (operand if isinstance(operand, list) else [operand])
+                              if isinstance(entry, (g.TextStringObject, g.ByteStringObject))]
                 if operator != b"Do":
                     continue
                 reference = named.raw_get(operands[0]) if operands and operands[0] in named else None
@@ -366,6 +372,13 @@ class _Pdf:
                     drawn.add(reference.idnum)
                     pending.append((form, form.get("/Resources"), above | {reference.idnum}))
         return drawn
+
+    def blank(self, text):
+        """True when the page that ``forms`` has just read shows nothing. Only the blank of an empty paragraph may be drawn: one
+        character again and again that was read as white space."""
+        codes = b"".join(entry.original_bytes for entry in self.shown)
+        return not (self.painted or text.strip()) and (not codes or bool(text) and any(
+            codes == codes[:size] * (len(codes) // size) for size in (1, 2)))
 
     def stream(self, number, item, read):
         """Accept a stream only when its content was read or cannot show text."""
@@ -409,8 +422,8 @@ class _Pdf:
                     read.update(entry.idnum for entry in list.__iter__(target))
             read |= self.forms(page)
             text = page.extract_text().replace("\x00", " ")
-            if not text.strip():
-                raise Indeterminate("DOCUMENT_INCOMPLETE")
+            if not text.strip() and not self.blank(text):
+                raise Indeterminate("DOCUMENT_INCOMPLETE")  # something is drawn that is not text
             self.append(body, text)
             self.append(body, "\n")
         for number, item in found.items():

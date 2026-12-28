@@ -80,6 +80,14 @@ Once a log has an event with a MAC, every later event needs one. The number of t
 
 A delivery grant is shown once and expires after 90 seconds. It cannot be shown or issued again, and the transfer cannot be downloaded in the workspace after it was delegated. If the grant is lost or expires, submit the file again. It is inspected again and gets a new transfer. The same holds when a release was started and the file did not arrive.
 
+## Approved files that do not arrive
+
+An approval allows one delivery attempt. It does not promise that the file arrives, and the service never records an arrival that it did not see.
+
+A mail can arrive although the record says that the delivery is not confirmed. This happens when the mail server accepts the message and closes the connection before its answer is complete. The service cannot tell this from a lost message, so it does not send again. Ask the recipient before you submit the file a second time.
+
+After some faults an approved file needs a new transfer. The attempt is used up when the independent witness cannot be reached during the release, when the answer to a pickup is lost, and when the destination fails before it has the file. The record then says that the delivery is not confirmed or was not started. Submit the file again. It is inspected again and gets a new transfer.
+
 ## Document parser and Redis images
 
 Build the parser with `docker build -f docker/enterprise-parser.Dockerfile .`. The base image is pinned by digest and Tesseract comes from Debian 12. Record the digest of the result and use it in the supervisor and gateway configuration. `tests/test_parser_live.py` qualifies that image on a Linux host with `ROOTSENTINEL_LIVE_DOCUMENT_IMAGE`.

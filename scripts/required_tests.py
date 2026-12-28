@@ -18,6 +18,13 @@ _CONTAINERS = (
     "test_document_containers.py::test_content_between_pdf_objects_is_held",
     "test_document_containers.py::test_bytes_after_the_end_of_a_compressed_pdf_stream_are_held",
 )
+_PRINTED = (
+    "test_printed_pdf.py::test_a_printed_protected_text_is_blocked",
+    "test_printed_pdf.py::test_a_printed_protected_text_is_blocked_by_structured_inspection",
+    "test_printed_pdf.py::test_an_empty_page_in_a_readable_pdf_is_allowed",
+    "test_printed_pdf.py::test_a_page_that_shows_something_else_than_text_is_held",
+    "test_hostile_input.py::test_a_hostile_pdf_gets_an_answer_in_time",
+)
 _JWT = "test_enterprise_identity.py::test_real_jwt_rejects_wrong_issuer_audience_nonce_and_authorized_party"
 _NATIVE = (
     "test_cdc_native.py::test_native_cdc_matches_reference_across_sizes_and_partitions",
@@ -38,7 +45,7 @@ REQUIRED = {
     ),
     "redis": ("test_stream_wake.py::test_live_stream_recovers_early_wake_crash_expired_lease_and_duplicate[postgresql]",),
     "native-parity": _NATIVE,
-    "optional-dependencies": (_PDF, _FILES, *_CONTAINERS, _JWT, *_NATIVE),
+    "optional-dependencies": (_PDF, _FILES, *_CONTAINERS, *_PRINTED, _JWT, *_NATIVE),
 }
 _ENTRY = re.compile(r"(\w+)\.py::(\w+)(?:\[([\w-]+)\])?")
 

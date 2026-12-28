@@ -1,14 +1,14 @@
 """Required inspection for rs-policy-v7. Keep derived content transient and scope registry lookups as before."""
 
 from collections import defaultdict
-import re
 from time import monotonic
 
-from . import canaries, enterprise_archives, enterprise_text, source_fingerprints, source_registry
+from . import canaries, enterprise_archives, enterprise_text, source_fingerprints, source_registry, split_canaries, winnowing, winnowing_match
 from .content_views import InspectionStatus, Limits, evaluate_required
+from .document_text import printed_forms
 from .enterprise_encoded import RUN_TRANSFORMS, TRANSFORM as BASE64_VIEW, EncodedContent, is_opaque_picture
 from .errors import Indeterminate
-from .policy import RULE_SET_V3, evaluate_v3
+from .policy import MIN_WINNOWING_DIGESTS, RULE_SET_V3, evaluate_v3
 from .rescan_eval import layer_view
 from .rescan_match import LayerKeys, fetch_rows, layer_keys, registered_lengths
 from .schemas import ContentViewInfo, DecisionView, ProfileEvidence, ProfileMatch
@@ -21,11 +21,15 @@ WALL_SECONDS = 4.0
 # inspection 10, then the 15 s a gateway scan may hold the registry lock and the 60 s of a worker's scan process.
 DOCUMENT_WALL_SECONDS = 10.0
 LOCKED_DOCUMENT_SECONDS = 5.0  # a message that waits for its delivery and holds a delivery slot
-REPAIRED_CANARY = re.compile(rb"RSC1-([A-Z2-7]{1,25})(?:[ \n]|\r\n)([A-Z2-7]{1,25})(?![A-Z2-7])")
 _INSIDE_TEXT = {BASE64_VIEW, *RUN_TRANSFORMS.values()}
 _WHOLE = ("hex-v1", "base32-v1")
 REPAIRED_PROFILE = "rs-canary-separator-v1"
 PICTURES_PROFILE = "rs-uninspected-pictures-v1"
+_DOCUMENT = "rs-document-"  # the transforms of text that the document reader returned
+_PICTURE = "rs-document-ocr-"
+# Recognized text has wrong letters, and each of them breaks the fingerprints around it. So one block of 1,024 bytes is enough
+# there. The number of different fingerprints stays the same.
+PICTURE_BYTES = 1024
 
 
 class InspectionClock:
@@ -56,12 +60,10 @@ class InspectionClock:
 def _repaired_candidates(data, charge):
     charge(work=len(data))
     candidates = defaultdict(list)
-    for match in REPAIRED_CANARY.finditer(data):
+    for token, span in split_canaries.find(data):
         # A more restrictive aggregate limit bounds memory and work before any lookups.
         charge(evidence=1)
-        left, right = match.groups()
-        if len(left) + len(right) == canaries.TOKEN_BODY:
-            candidates[b"RSC1-" + left + right].append(match.span())
+        candidates[token].append(span)
     return candidates
 
 
@@ -87,6 +89,21 @@ def _document_mode(data, filename):
     if name.endswith(".png") or data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "ocr-png"
     return None
+
+
+def _printed(inspection, view, text):
+    """Add the forms that the text of a PDF or a picture can have had before printing. Returns the one with the lines as
+    printed, which is searched for encoded values in place of the reader's text."""
+    inspection.charge(work=8 * len(text.data))
+    try:
+        forms = printed_forms(text.data)
+    except UnicodeError:
+        raise Indeterminate("DOCUMENT_INCOMPLETE") from None
+    # A form that only has a line break more at its end says nothing new.
+    views = [text if form in (text.data, text.data + b"\n") else
+             inspection.derive(view, text.provenance.transform_id.replace("-v1", f"-{name}-v1"), 0, len(form), lambda _, form=form: form)
+             for name, form in forms]
+    return views[0]
 
 
 def _extract(inspection, check_time, filename="", document_extractor=None, *, root=None,
@@ -126,7 +143,10 @@ def _extract(inspection, check_time, filename="", document_extractor=None, *, ro
                 if len(extracted) == 2 and extracted[1]:  # headers, notes, properties and other parts, in a view of their own
                     more = inspection.derive(view, f"rs-document-{document}-parts-v1", 0, len(extracted[1]), lambda _: extracted[1])
                     pending.append((more, ancestors | {digest}))
-                pending.append((child, ancestors | {digest}))
+                text = child
+                if document != "docx":
+                    text = _printed(inspection, view, child)
+                pending.append((text, ancestors | {digest}))
                 continue
         expected = enterprise_archives.declared_kind(filename) if view is root else None
         kind = enterprise_archives.archive_kind(view.data, expected)
@@ -170,7 +190,7 @@ def _profile_evidence(s, views, pieces, revision, policy, charge, check_time):
             check_time()
         if digest in repaired:
             continue
-        candidates = _repaired_candidates(piece.data, charge) if b"RSC1-" in piece.data else {}
+        candidates = _repaired_candidates(piece.data, charge) if split_canaries.holds_marker(piece.data) else {}
         lookup = layer_keys(piece.data, lengths)
         if lookup.live or candidates:
             repaired[digest], keys[digest], located[digest] = candidates, lookup, piece
@@ -214,10 +234,7 @@ def _profile_evidence(s, views, pieces, revision, policy, charge, check_time):
             continue
         for profile in matches.get(info.sha256, ()):
             charge(evidence=1 + sum(1 + len(match.intervals) for match in profile.matches))
-            location = ContentViewInfo(id=info.id, path=paths[info.id], parent_id=info.parent_id,
-                                       transform_id=info.transform_id, ordinal=info.ordinal,
-                                       parent_span=info.parent_span, size=info.size, depth=info.depth)
-            evidence.append(profile.model_copy(update={"view": location}))
+            evidence.append(profile.model_copy(update={"view": _location(info, paths)}))
     for digest, piece in located.items():
         for profile in matches.get(digest, ()):
             charge(evidence=1 + sum(1 + len(match.intervals) for match in profile.matches))
@@ -234,6 +251,46 @@ def _piece_location(piece, paths):
         piece = piece.parent if above is None else None
     return ContentViewInfo(id=info.id, path=(*above, *reversed(chain)), parent_id=info.parent_id, transform_id=info.transform_id,
                            ordinal=info.ordinal, parent_span=info.parent_span, size=info.size, depth=info.depth)
+
+
+def covered_bytes_needed(transform_id, threshold):
+    return min(threshold, PICTURE_BYTES) if (transform_id or "").startswith(_PICTURE) else threshold
+
+
+def _document_evidence(s, views, policy, charge, check_time):
+    """Winnowing on the text of documents. Printing and text recognition change blanks and line breaks, so the blocks of the
+    other profiles seldom survive. The rs-policy-v5 step has seen only the file itself."""
+    if not policy.block_enabled or policy.winnowing_threshold is None:
+        return [], []
+    budget, prints, paths = winnowing.Budget(), {}, {}
+    for view in views:
+        info = view.provenance
+        paths[info.id] = (*paths.get(info.parent_id, ()), info.id)
+        if info.transform_id is not None and info.transform_id.startswith(_DOCUMENT) and info.sha256 not in prints:
+            check_time()
+            charge(work=4 * len(view.data))
+            prints[info.sha256] = info, winnowing.fingerprint(view.data, budget)
+    if not budget.keys:
+        return [], []
+    rows = winnowing_match.candidates(s, budget.keys)
+    charge(work=sum(map(len, rows.values())))
+    expansion, evidence, versions = winnowing_match.Expansion(winnowing.MAX_SPANS), [], set()
+    for info, fingerprints in prints.values():
+        check_time()
+        profile, _ = winnowing_match.evidence(fingerprints, rows, expansion)
+        needed = covered_bytes_needed(info.transform_id, policy.winnowing_threshold)
+        matches = [match for match in profile.matches if match.matched_bytes >= needed
+                   and match.distinct_fingerprints >= MIN_WINNOWING_DIGESTS]
+        if matches:
+            charge(evidence=1 + sum(1 + len(match.intervals) for match in matches))
+            versions.update(match.version_id for match in matches)
+            evidence.append(profile.model_copy(update={"matches": matches, "view": _location(info, paths)}))
+    return evidence, sorted(versions)
+
+
+def _location(info, paths):
+    return ContentViewInfo(id=info.id, path=paths[info.id], parent_id=info.parent_id, transform_id=info.transform_id, ordinal=info.ordinal,
+                           parent_span=info.parent_span, size=info.size, depth=info.depth)
 
 
 def _source_evidence(s, views, filename, policy, charge, check_time):
@@ -255,19 +312,17 @@ def _source_evidence(s, views, filename, policy, charge, check_time):
         if info.sha256 not in computed:
             check_time()
             charge(work=len(view.data))
+            computed[info.sha256] = candidate = None
             if info.sha256 in required_digests or source_fingerprints.looks_like_python(view.data):
                 charge(work=8 * len(view.data), objects=1)
-                candidate = source_fingerprints.fingerprint(view.data)
+                compare = source_fingerprints.fingerprint if info.sha256 in required_digests else source_fingerprints.fingerprint_text
+                candidate = compare(view.data)
+            if candidate is not None:
                 computed[info.sha256] = source_registry.match_view(s, candidate, len(view.data), charge)
-            else:
-                computed[info.sha256] = None
         entry = computed[info.sha256]
         if entry and entry.matches:
             charge(evidence=1 + sum(1 + len(match.intervals) for match in entry.matches))
-            location = ContentViewInfo(id=info.id, path=paths[info.id], parent_id=info.parent_id,
-                                       transform_id=info.transform_id, ordinal=info.ordinal,
-                                       parent_span=info.parent_span, size=info.size, depth=info.depth)
-            evidence.append(entry.model_copy(update={"view": location}))
+            evidence.append(entry.model_copy(update={"view": _location(info, paths)}))
     check_time()
     versions = sorted({match.version_id for item in evidence for match in item.matches}) if policy.block_enabled else []
     return evidence, versions
@@ -306,6 +361,10 @@ def evaluate(s, data, revision, policy, prior, *, source_enabled=False, filename
         evidence.extend(profiles)
         blocks = [d for d in decisions.values() if d.outcome == "BLOCK"]
         if not blocks:
+            printed, versions = _document_evidence(s, views, policy, charge, check_time)
+            evidence.extend(printed)
+            if versions:
+                return DecisionView(outcome="BLOCK", reason="INSPECTION_WINNOWING_THRESHOLD_MET", qualifying_versions=versions)
             if source_enabled:
                 source_evidence, versions = _source_evidence(s, views, filename, policy, charge, check_time)
                 evidence.extend(source_evidence)

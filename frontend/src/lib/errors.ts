@@ -149,6 +149,8 @@ export const reasonText: Record<string, string> = {
     "Fixed blocks in one inspected view met the policy threshold.",
   INSPECTION_CDC_THRESHOLD_MET:
     "Content-defined chunks in one inspected view met the policy threshold.",
+  INSPECTION_WINNOWING_THRESHOLD_MET:
+    "The text of a document shares at least four fingerprints with one protected version and meets the covered-byte threshold.",
   SOURCE_INSPECTION_MALFORMED:
     "The Python source could not be parsed, so it was not compared. Release is unavailable.",
   SOURCE_INSPECTION_EXHAUSTED:
