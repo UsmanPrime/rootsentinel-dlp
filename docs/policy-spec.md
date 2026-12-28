@@ -236,7 +236,7 @@ submission with either decision enters `ERROR` and cannot release.
 
 Each version stores at most 32,768 distinct SHA-256 digests. The global
 limit of 500,000 also includes retired and superseded versions. Near the
-limit, budget roughly 200–300 MiB for PostgreSQL digest rows and their two
+limit, budget roughly 200 to 300 MiB for PostgreSQL digest rows and their two
 indexes, depending on page fill and version distribution. This planning
 estimate excludes other tables, WAL and backups. Check actual
 `pg_total_relation_size` and available Neon storage before increasing the
@@ -346,7 +346,8 @@ a closing bracket does not count, because a formatter changes both. A match need
 A file whose name ends in `.py` or `.pyw` has to be readable source as a whole, and is held otherwise. Any other text is searched for
 source when it has a line that defines a function or class or imports a name, together with a second kind of source line. It does
 not have to be Python as a whole. The statements in it that can be read are compared as if they stood in a file of their own, also
-when they are indented or carry the markup of a web page. The text is held only when at least half of its lines belong to function or class
+when they carry the markup of a web page. Some of them may be indented, but at least one line that defines something or imports a
+name has to start at the left edge. Otherwise the text is not searched for source. The text is held only when at least half of its lines belong to function or class
 definitions that cannot be read, or when it has more source than one comparison may have: 128 KiB, 16,384 tokens or 16,384 parts
 of the syntax tree. An asset is compared only when an administrator has added its source profile with the original bytes. The
 answer to a policy change that selects v8 gives the number of current assets without one in `unindexed_assets`. When the
@@ -363,6 +364,8 @@ number is not zero, the request must repeat it in `confirm_unindexed_assets`; ot
 | One damaged value as the whole file, for example Base32 with a letter in front | Held, not blocked |
 | Hexadecimal as separate byte pairs, such as `de ad be ef`, or with `0x` in front | Not decoded |
 | Base64 shorter than 32 characters, or split by foreign characters | As under v4 |
+| An encoded value whose lines are all indented, for example in a YAML file. This is also true for the Base64 of v4 | A value continues only when the next line starts with one of its characters. Each line is then a value of its own and too short. In the blind test of 27 December 2026 none of 40 such files was blocked. Some were held |
+| Python source inside other text when every line of it is indented | The search for source starts only at a definition or import at the left edge. In the same test 15 of 15 plain texts of this kind were allowed, while 45 of 45 Markdown, HTML and mail texts were blocked |
 | A protected file in Base64 pieces of less than 1,024 decoded bytes, under v4 | v4 adds up whole blocks of 1,024 bytes and content-defined chunks. A shorter piece has no whole block and seldom a whole chunk. From v5 on, Winnowing adds up shorter pieces, but each needs enough text for a fingerprint of 128 bytes |
 | Several Base64 pieces of one protected file inside an archive or another encoding | V7 judges each piece on its own there. The combination per depth of v4 applies to the original upload. The structured inspection puts the pieces of one view together at any depth |
 | Base85, uuencode, quoted-printable, UTF-32, URL encoding, raw zlib or Brotli data, bzip2, xz, 7z and RAR content | Not decoded. Archives of the last four kinds are held |

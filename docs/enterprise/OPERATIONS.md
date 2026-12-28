@@ -80,6 +80,12 @@ Once a log has an event with a MAC, every later event needs one. The number of t
 
 A delivery grant is shown once and expires after 90 seconds. It cannot be shown or issued again, and the transfer cannot be downloaded in the workspace after it was delegated. If the grant is lost or expires, submit the file again. It is inspected again and gets a new transfer. The same holds when a release was started and the file did not arrive.
 
+## Choosing the inspection
+
+V7, v8 and `rs-enterprise-structured-v2` stop more copies than v4, and they also hold some ordinary files. In the blind test of 27 December 2026 v7 and v8 held 2.9 percent of the ordinary files and the structured inspection 4.8 percent. Plan who answers when such a file is held. A held file is not delivered and nobody can release it. The sender has to change it, for example by saving a picture without extra data or by packing a ZIP file with another program.
+
+Do not rely on these rule sets for encoded values or Python source in indented lines, or for text in pictures. The numbers are in [RESULTS.md](RESULTS.md#accuracy) and the reasons in the [policy spec](../policy-spec.md#known-limits-of-v7-and-v8).
+
 ## Approved files that do not arrive
 
 An approval allows one delivery attempt. It does not promise that the file arrives, and the service never records an arrival that it did not see.
@@ -116,7 +122,7 @@ The backup is not encrypted, and the script does not check who can read the fold
 & .\scripts\enterprise_backup.ps1 -Action Restore -Service $env:RS_RESTORE_SERVICE -RestoreDatabase $env:RS_RESTORE_DATABASE -Destination $env:RS_PRIVATE_BACKUP_DIR -Held
 ```
 
-Restore into a named, empty isolated database. Reapply reviewed runtime grants, run migrations with the migration identity, verify tenant isolation, inventory retained versions and reconcile witness heads before enabling delivery. A missing version, digest disagreement or conflicting head holds release. Measure restore time and data loss against ROADMAP on an isolated exercise. For rollback to Python, hold admission and restart all compatible processes with Python. For storage rollback, drain jobs and deliveries against the old backend first. Migration `0028` refuses downgrade while retained-object metadata or Azure jobs remain active. Restore an approved compatible image and schema rather than changing a job's backend or version.
+Restore into a named, empty isolated database. Reapply reviewed runtime grants, run migrations with the migration identity, verify tenant isolation, inventory retained versions and reconcile witness heads before enabling delivery. A missing version, digest disagreement or conflicting head holds release. Measure restore time and data loss against ROADMAP on an isolated exercise. One exercise is recorded in [RESULTS.md](RESULTS.md#recovery). It restored the database only, with a small data set. The stored uploads and the witness state were kept, so practise their loss as well before you rely on this procedure. For rollback to Python, hold admission and restart all compatible processes with Python. For storage rollback, drain jobs and deliveries against the old backend first. Migration `0028` refuses downgrade while retained-object metadata or Azure jobs remain active. Restore an approved compatible image and schema rather than changing a job's backend or version.
 
 ## Operations evidence
 

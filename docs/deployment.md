@@ -110,8 +110,8 @@ root only to copy the three secret files to private 0600 paths, then migrates, r
 `render.yaml` is a Blueprint with no secret values.
 
 The runtime stage applies Debian security updates (`apt-get upgrade`) and removes `pip` after installing the locked requirements, so
-the image carries no Python package installer (and none of pip's vendored libraries). `.trivyignore` records three reviewed image-scan findings with their reasons (DS002 no `USER`
-instruction, DS031 a file path mistaken for a secret, DS026 no `HEALTHCHECK`). A local build measured 219216151 bytes (about
+the image carries no Python package installer (and none of pip's vendored libraries). `.trivyignore` records two reviewed findings with their reasons (DS002 no `USER`
+instruction, DS031 a file path mistaken for a secret). A third one, DS026 no `HEALTHCHECK`, needs no entry because CI checks HIGH and CRITICAL only. A local build measured 219216151 bytes (about
 219 MB) uncompressed; the CI `container` job measures the size on every build and fails above its 258 MiB budget
 (`IMAGE_SIZE_BUDGET_MIB`).
 

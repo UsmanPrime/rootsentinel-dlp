@@ -2,206 +2,238 @@
 
 # RootSentinel DLP
 
-RootSentinel DLP protects source code at a controlled transfer gateway. It identifies protected bytes, records the evidence behind each transfer decision, and verifies authorization and integrity before delivery.
+RootSentinel DLP checks files before they leave a controlled gateway. It compares each file with a list of protected files. A file that contains protected content is stopped. A file that passes can be released once, and every step is recorded.
 
-**[Technical Report](docs/academic/RootSentinel_DLP_Technical_Report.pdf)** ? [Live application](https://rootsentinel-dlp.onrender.com/) ? [Instructor requirements](docs/requirements.md)
+[Live application](https://rootsentinel-dlp.onrender.com/) | [Technical report](docs/academic/RootSentinel_DLP_Technical_Report.pdf) | [Results and limits](docs/enterprise/RESULTS.md) | [Threat model](docs/threat-model.md)
 
 [![CI](https://github.com/UsmanPrime/rootsentinel-dlp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/UsmanPrime/rootsentinel-dlp/actions/workflows/ci.yml)
-[![Live demo](https://img.shields.io/badge/live%20demo-rootsentinel--dlp.onrender.com-2b6cb0)](https://rootsentinel-dlp.onrender.com)
 [![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13-3776ab)](backend/requirements.lock)
 [![React](https://img.shields.io/badge/react-19-61dafb)](frontend/package.json)
 
 ![RootSentinel security overview](docs/screenshots/overview-1440.png)
 
-The hosted demonstration uses operator-provisioned accounts and a synthetic-only [visitor workspace](docs/visitor-mode.md).
-Expect a cold start after idle on the free tier. See [local operation and deployment](docs/deployment.md).
+## Two versions
 
-## What it does
+This repository has two versions. They share the detection core and are kept apart.
 
-The staging agent submits files from its configured folder. The browser uses the same gateway.
-The gateway freezes the input and compares it with a protected asset registry using the active policy.
-A BLOCK opens an incident and the staging agent quarantines the file. An ALLOW makes the transfer eligible
-for a separate, single-use release. The agent checks the received bytes before writing them to the outbound folder.
+| | Academic release | Enterprise version |
+|---|---|---|
+| Purpose | Course project for CS-3002 Information Security | Later work for organizations with several users and services |
+| Branch | `main` | `enterprise/integration` |
+| Where it runs | **The live site runs this version** | It is not deployed anywhere |
+| Rule sets | `rs-policy-v1` to `rs-policy-v6` | Adds `rs-policy-v7`, `rs-policy-v8` and `rs-enterprise-structured-v2`. All three are off by default |
+| Users | One workspace with accounts and synthetic visitors | Separate organizations with an external sign in |
+| Release | Single use, with a signed audit log | Also needs an answer from an independent witness |
+| Status | Released as the course project | Tested on one computer and in CI. See [status](docs/enterprise/STATE.md) |
 
-## Screenshots
+Enterprise code never goes to `main`, so it cannot reach the live site by accident.
 
-| | |
-|---|---|
-| ![Transfer gateway with drag and drop upload](docs/screenshots/transfer-gateway-1440.png) | ![A blocked transfer explaining why](docs/screenshots/partial-match-1440.png) |
-| Drag in a file to review its details and label before evaluation. | Review the matched assets, byte coverage, blocks and thresholds behind a verdict. |
-| ![Incident with analyst note](docs/screenshots/incident-1440.png) | ![Merkle explorer previewing a proof path](docs/screenshots/merkle-explorer-1440.png) |
-| Each BLOCK opens an incident with its evidence and an audited investigation timeline. | The Merkle explorer previews a block's proof path on hover or keyboard focus. |
-| ![Audit chain verification](docs/screenshots/audit-1440.png) | ![Mobile overview](docs/screenshots/overview-375.png) ![Mobile verdict](docs/screenshots/blocked-transfer-375.png) |
-| The audit page verifies the HMAC chain and shows the verification result. | The dark glassmorphism workspace adapts to phone widths. |
-| ![Sign-in screen with the layered shield](docs/screenshots/sign-in-1440.png) | ![Security evaluation charts and measured policy results](docs/screenshots/evaluation-1440.png) |
-| The sign-in screen opens the authenticated workspace. | The Evaluation page compares synthetic-corpus results and describes the measurement limits. |
+## The problem
+
+Source code and documents are easy to copy. A person can rename a file, cut out a part, put it in a ZIP file or encode it as text. A check of the file name or of one hash misses all of these copies.
+
+A second problem comes after the check. If the file can change between the check and the delivery, or if one approval can be used twice, the check has little value. RootSentinel therefore treats the check and the release as two separate steps.
 
 ## How it works
 
+1. An administrator registers protected files. The gateway stores fingerprints of them and not the files.
+2. A user uploads a file in the browser, or the staging agent takes it from a folder.
+3. The gateway keeps a fixed copy and compares it with the fingerprints. The active rule set decides which methods are used.
+4. The answer is ALLOW, BLOCK or "could not be checked". Only ALLOW makes a release possible. The other two never deliver the file.
+5. The owner asks for the release. The gateway checks the user, the time limit, the rules and the stored copy again. Then it sends the same bytes once.
+6. Each decision and each release becomes an event in a protected log.
+
+### System overview
+
+The dashed parts exist only in the enterprise version.
+
 ```mermaid
-flowchart LR
-  S["Staging folder"] --> A["Staging agent"]
-  B["Browser workspace"] -->|"upload over HTTPS"| I
-  A -->|"upload over HTTPS"| I["Gateway intake: session, limits, frozen snapshot"]
-  R[("Protected asset registry")] --> D
-  I --> D["Policy-selected fingerprint and canary detection"]
-  D --> P["Versioned policy"]
-  P -->|"ALLOW"| C["Separate authenticated release request"]
-  C --> L["Verify and consume the single-use release"]
-  L --> O["Browser download or agent outbound folder"]
-  P -->|"BLOCK"| Q["Quarantine and incident"]
-  P --> U[("HMAC audit chain")]
-  L --> U
-  Q --> W["SOC workspace"]
-  U --> W
-  U --> H["Signed audit tree heads and proofs"]
-  U --> X["Bounded administrator ECS export"]
-  U --> F["Authenticated WebSocket notifications"]
-  F --> W
+flowchart TB
+  U["User in a browser"] --> G
+  A["Staging agent"] --> G["Gateway: sign in, limits, fixed copy"]
+  G --> D["Detection with the active rule set"]
+  F[("Fingerprints of protected files")] --> D
+  D --> P["Decision"]
+  P -->|"BLOCK"| I["Incident for the analyst"]
+  P -->|"ALLOW"| R["Separate release step"]
+  R --> O["The checked bytes, once"]
+  P --> L[("Audit log")]
+  R --> L
+  L --> H["Signed state of the log"]
+  D -.-> X["Isolated reader for Word, PDF and PNG"]
+  T["Tenant service with its own workers"] -.-> D
+  T -.-> R
+  R -.-> W["Independent witness"]
+  R -.-> C["Browser, mail, cloud and Windows routes"]
+  classDef enterprise stroke-dasharray: 5 5
+  class X,T,W,C enterprise
 ```
 
-The staging agent handles blocked and allowed transfers through the same intake:
+### Path of one file from upload to release
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant E as Employee
-  participant A as Staging agent
+  participant U as User or agent
   participant G as Gateway
-  participant P as Detection and policy
-  participant L as Audit chain
-  E->>A: Drop a file in the staging folder
-  A->>G: Upload the bytes with an idempotency key
-  G->>P: Compute evidence with the active rule set
-  alt Protected bytes reach the policy threshold
-    P-->>G: BLOCK with matched asset, bytes and policy version
-    G->>L: Append decision and incident events
-    G-->>A: BLOCKED and the incident id
-    A->>A: Move the file to quarantine, deliver nothing
-  else No qualifying match
-    P-->>G: ALLOW
-    G->>L: Append the decision event
-    G-->>A: ALLOWED
-    A->>G: Request the single use release
-    G->>G: Recheck owner, expiry, policy, registry and audit chain
-    G-->>A: The exact scanned bytes, once
-    A->>A: Verify SHA-256 and length, then write to the outbound folder
+  participant D as Detection
+  participant L as Audit log
+  participant W as Witness (enterprise)
+  U->>G: Upload the file
+  G->>G: Check the session and the size, keep a fixed copy
+  G->>D: Compare with the protected fingerprints
+  alt Protected content found
+    D-->>G: BLOCK
+    G->>L: Record the decision and open an incident
+    G-->>U: Blocked, no file content
+  else The file could not be checked completely
+    D-->>G: No decision
+    G->>L: Record the reason
+    G-->>U: Held, no file content
+  else Nothing found
+    D-->>G: ALLOW
+    G->>L: Record the decision
+    U->>G: Ask for the release
+    G->>G: Check owner, time, rules and copy again
+    G->>L: Record the start of the release and use it up
+    opt Enterprise version
+      G->>W: Send the signed state of the log
+      W-->>G: Confirm it
+    end
+    G-->>U: The same bytes, once
   end
 ```
 
-The browser workspace calls the same gateway, so an analyst can also submit synthetic test files, inspect evidence and release
-allowed files without the agent.
+### Two person approval
+
+This belongs to the enterprise version. One administrator cannot switch release on or off alone.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Administrator 1
+  participant S as Tenant service
+  participant B as Administrator 2
+  A->>S: Propose to allow or to hold release
+  S->>S: Record the proposal
+  A->>S: Try to approve this proposal
+  S-->>A: Refused
+  B->>S: Open the page
+  S-->>B: Show the proposal and all recent changes
+  alt A protected file, member or inspection changed after a proposal to allow
+    B->>S: Approve
+    S-->>B: Refused, a new proposal is needed
+  else Nothing changed
+    B->>S: Approve
+    S->>S: Record the new policy revision
+    S-->>B: The policy is active
+  end
+```
+
+Two accounts do not prove two people. The organization has to give each person one account.
+
+### Trust boundaries
+
+```mermaid
+flowchart TB
+  subgraph outside["Not trusted"]
+    U["Browser, agent and uploaded files"]
+    N["Network"]
+  end
+  subgraph gateway["Trusted: gateway or tenant service"]
+    G["Sign in, limits and decisions"]
+    R["Release"]
+    K["Signing and audit keys"]
+  end
+  subgraph reader["Isolated: document reader"]
+    X["Container without network, with limits for time and memory"]
+  end
+  subgraph data["Trusted storage"]
+    D[("Database")]
+    S[("Fixed copies of uploads")]
+  end
+  subgraph other["Run by somebody else"]
+    W["Independent witness"]
+    P["Identity provider"]
+  end
+  U --> N --> G
+  G -->|"file bytes"| X
+  X -->|"text only"| G
+  G --> D
+  G --> S
+  S --> R
+  K --> R
+  R -->|"signed state of the log"| W
+  P -->|"signed identity"| G
+  R -->|"allowed bytes"| N
+```
+
+The document reader, the witness and the identity provider belong to the enterprise version. Whoever controls the server and its keys is trusted. The witness makes later changes of the log visible, but it cannot show an action that was never recorded.
 
 ## Features
 
-* **Exact and partial matching.** The gateway hashes the whole file and each fixed 1 KiB block with SHA-256 and looks both up
-  in an indexed registry. An exact file match always blocks. Otherwise the default policy blocks once 1,024 bytes match any one
-  protected asset. See the [detection spec](docs/detection-spec.md).
-* **Content defined chunks for shifted copies.** A second detection profile, `rs-cdc-gear-v1`, uses FastCDC with a SHA-256-derived gear table to choose chunk boundaries from content, so a copy with bytes added or removed in front still shares
-  chunks with the original. Policy rule set `rs-policy-v2` evaluates both profiles and blocks at 2,048 shared bytes by
-  default. Version 1 uses fixed evidence, version 3 adds active canaries, version 4 adds bounded base64 rescanning, and version 5
-  adds raw-byte Winnowing. Winnowing selects fingerprints over rolling windows to detect excerpts that fixed blocks or
-  FastCDC can miss. Administrators must explicitly activate v5 after backfilling incomplete current asset versions. The
-  gateway applies the configured policy, and each verdict records the rule set used. See the [policy spec](docs/policy-spec.md).
-* **Opt-in v6 inspection.** V6 preserves earlier decisions and adds bounded inspection of BOM-marked UTF-16 LE/BE,
-  CRLF text, canonical whole-input hexadecimal and Base32, and single-level stored or deflated ZIP entries. Each view
-  must qualify independently. Fingerprints, receipts and release remain bound to the original upload. V6 requires
-  explicit administrator activation and the v5 registry readiness checks. The milestone leaves the hosted policy unchanged.
-  See the [v6 policy](docs/policy-spec.md#rs-policy-v6).
-* **Gateway demonstration fixtures.** The exact and renamed marker choices upload the registered 2,560-byte synthetic
-  seed. The source choices use the separate source seed. The Guide, Assets and Integrity Explorer still use the
-  eight-block teaching fixture where required. See the [demo runbook](docs/demo-runbook.md).
-* **Canary tokens.** An administrator creates a honeytoken and plants its decoy document. Under rule set `rs-policy-v3` any
-  scan whose content contains an active token is blocked with the reason `CANARY_TOKEN_MATCHED`, whatever the thresholds,
-  and no role can bypass it. Only a hash of the token is stored, and the token is shown once. See
-  [canary tokens](docs/canary-tokens.md).
-* **Base64 is decoded.** Under rule set `rs-policy-v4` base64 content (standard and URL-safe alphabets, MIME and PEM wrapping, data URIs,
-  JSON or XML strings, up to two levels deep) is decoded and matched like any file, and a file split into pieces that are each
-  encoded is judged per depth. See the [detection spec](docs/detection-spec.md#base64-decode-layer-rs-policy-v4).
-* **Verdicts that explain themselves.** Each transfer shows the rule that decided it, every matching asset with its matched
-  bytes, matched chunks and share of the file for each detection profile, and the policy version, rule set and thresholds
-  it was judged by.
-* **Staging agent.** A standard library Python process watches one folder, uploads each new file and writes to the outbound
-  folder only after an ALLOW and a release whose SHA-256 matches its own reading of the file. A journal flushed to disk lets it
-  recover after a crash without losing or duplicating a file. It refuses links, junctions, nested folders and special files.
-  See the [staging spec](docs/staging-spec.md).
-* **Controlled release.** Each ALLOW can be released once, by its owner, after a confirmation. The gateway checks again that the
-  policy and registry have not changed, then sends the same buffer it scanned; the browser checks the hash before saving.
-* **Incidents.** Every BLOCK opens an incident that shows which blocks matched which asset and how much of the file they
-  cover. Analysts filter and sort the queue, add notes, resolve incidents and export them as JSON.
-* **Tamper evident audit.** Decisions, releases and incident changes are recorded as events in an HMAC SHA-256 chain, with
-  checkpoints stored outside the database. The audit page verifies the chain on demand. See the [audit spec](docs/audit-spec.md).
-* **Live feed.** Analysts and administrators see new audit events (decisions, releases, canary hits and changes, policy
-  changes) appear on the audit page without a refresh, over a same-origin WebSocket that checks the session and the exact
-  Origin. It is a notification only: every message carries the audit sequence number, and missed events are read again
-  from the audit record. See the [API](docs/api.md#live-feed) and the [threat model](docs/threat-model.md#live-feed-delta).
-* **Audit transparency log.** The audit events also form an RFC 9162 Merkle tree whose root the gateway signs with Ed25519 at
-  every release. The Integrity page checks the signature, an event's inclusion proof and the log's consistency in the browser,
-  and `scripts/witness.py` does the same from outside and verifies exported evidence offline.
-* **Transfer receipts.** A separately provisioned HMAC-SHA-256 keyring authenticates supported committed outcomes for authorized accounts. See the [receipt specification](docs/transfer-spec.md#transfer-receipts).
-* **ECS audit export.** Administrators can download bounded, redacted pages after audit verification. The projection supports interoperability and omits cryptographic proof material. See the [export contract](docs/api.md#ecs-audit-export).
-* **Security evaluation.** The Evaluation page compares raw profiles and policy verdicts using measured, bundled results. See the [reproduction procedure](docs/security-evaluation.md).
-* **Merkle explorer.** The fixed profile builds a Merkle tree from ordered SHA-256 block digests and hashes paired nodes
-  to obtain the root. The workspace reconstructs the root from a block and its proof and rejects a mismatch. See the
-  [cryptographic specification](docs/cryptographic-spec.md).
-* **Role-based workspace.** The responsive React interface uses a dark glassmorphism design. Administrators manage
-  assets and policies, analysts investigate incidents, and employees submit and release their own files. A guided
-  walkthrough and a skippable, replayable tour introduce the workflow.
-* **Visitor isolation.** Public visitors use independent, quota-limited workspaces with synthetic fixtures. The
-  [visitor contract](docs/visitor-mode.md) describes the isolation boundary and guest permissions.
-* **Hosted demo.** One Docker image serves the API and the built frontend from the same origin on Render, with PostgreSQL on
-  Neon. See [deployment](docs/deployment.md).
+### Academic release
 
-## Security design
+* **Exact and partial copies.** SHA-256 of the whole file and of each block of 1 KiB, and chunks that follow the content (FastCDC). See the [detection spec](docs/detection-spec.md).
+* **Excerpts.** Rule set v5 adds Winnowing, which finds passages that the block methods miss.
+* **Encoded copies.** Rule set v4 decodes Base64. The opt-in rule set v6 adds UTF-16, hexadecimal, Base32 and ZIP files. See the [policy spec](docs/policy-spec.md).
+* **Canary tokens.** A secret marker in a decoy document. A file with an active marker is always blocked. See [canary tokens](docs/canary-tokens.md).
+* **Merkle proofs.** The Merkle explorer shows how one block belongs to a file. See the [cryptographic spec](docs/cryptographic-spec.md).
+* **Single use release.** Many requests at the same time still give one delivery. See the [transfer spec](docs/transfer-spec.md).
+* **Audit log.** An HMAC chain and an Ed25519 signed Merkle log. A separate script can check it from outside. See the [audit spec](docs/audit-spec.md).
+* **Staging agent.** It watches one folder and continues safely after a crash. See the [staging spec](docs/staging-spec.md).
+* **Workspace.** Incidents, evidence, receipts, live events, an export for other tools and a [visitor mode](docs/visitor-mode.md) with synthetic files.
 
-These controls apply to authenticated transfers through the local and hosted gateway.
+### Enterprise version
 
-* **ALLOW establishes eligibility.** A scan ALLOW never grants release by itself. Release requires a separate request
-  and fresh checks of the session, owner, snapshot, policy and registry versions.
-* **Release is single use.** A second release of the same transfer is refused, even when a dozen requests race.
-* **A BLOCK never delivers.** Neither do stale, expired or failed transfers. The response carries no file content.
-* **The audit fails closed.** A missing key, a broken chain, a failed checkpoint or a tree head that cannot be signed and
-  verified stops the release.
-* **Admins have no bypass.** There is no override, and closing an incident does not release the file.
-* **Sessions.** Passwords are hashed with Argon2id. Sessions are random tokens in HttpOnly, SameSite=Strict cookies, marked
-  Secure over HTTPS. Every change also needs a CSRF token and the exact Origin. Roles and ownership are checked on the server
-  for every request; a test walks every route with every role. The interface only hides controls.
-* **Content Security Policy.** Every response carries an enforced policy: scripts, styles, images and requests come from the
-  same origin only, with no inline code. The browser tests fail on any violation.
-* **Login throttling.** Each user name gets 5 attempts a minute, each client 15, and everyone together 30. On the hosted demo
-  the client is the address that Cloudflare writes into `True-Client-IP`, so a forged header cannot choose its own bucket.
-  This was tested live from two networks.
+* **Rule sets v7 and v8.** Archives inside archives, more encodings, divided canary tokens and renamed Python source.
+* **Document reader.** Text from Word, PDF and PNG files, read in a container without network access.
+* **Organizations.** Each tenant has its own rows in PostgreSQL, protected by row security. Users sign in through OIDC.
+* **Two person approval** for the release policy, and a permanent list of administrator actions.
+* **Witnessed release.** Nothing is delivered before an independent service has confirmed the state of the log.
+* **Delivery routes** for a managed browser, one mail relay, cloud storage and a Windows pickup service.
+* **Operations.** Images, a Compose file, backup and restore scripts and extra CI jobs. See [operations](docs/enterprise/OPERATIONS.md).
 
-The full threat model, including what is out of scope, is in [docs/threat-model.md](docs/threat-model.md).
+## Screenshots
 
-## Run it locally
+These pictures show the academic release.
 
-Windows PowerShell, from the repository root. You need Python 3.12 or 3.13 and Node 22.12 or later (below 25).
+| | |
+|---|---|
+| ![Transfer gateway with drag and drop upload](docs/screenshots/transfer-gateway-1440.png) | ![A blocked transfer explaining why](docs/screenshots/partial-match-1440.png) |
+| Upload a file and check its details first. | A blocked file with the matching blocks. |
+| ![Incident with analyst note](docs/screenshots/incident-1440.png) | ![Merkle explorer previewing a proof path](docs/screenshots/merkle-explorer-1440.png) |
+| An incident with its evidence and history. | The proof path of one block. |
+| ![Audit chain verification](docs/screenshots/audit-1440.png) | ![Security evaluation charts and measured policy results](docs/screenshots/evaluation-1440.png) |
+| The check of the audit log. | The measured results of the first evaluation. |
 
-Backend and its tests:
+## How to run it
+
+You need Windows PowerShell, Python 3.12 or 3.13 and Node 22.12 or later (below 25). Run the commands in the root of the repository.
+
+**Demo.** The first block installs the packages. The last line starts a temporary gateway with new keys, sends synthetic files through the agent, checks every result and deletes everything again.
 
 ```powershell
 py -3.13 -m venv "$env:LOCALAPPDATA\RootSentinel\venvs\phase02"
 $py = "$env:LOCALAPPDATA\RootSentinel\venvs\phase02\Scripts\python.exe"
 & $py -m pip install -r backend\requirements-dev.lock
+& $py -B scripts\demo_agent.py
+```
+
+**Backend and agent tests.**
+
+```powershell
 $rsTestRoot = "$env:LOCALAPPDATA\RootSentinel\pytest-tmp"
 New-Item -ItemType Directory -Force $rsTestRoot | Out-Null
 Push-Location backend
 & $py -m pytest --basetemp "$rsTestRoot\backend"
 Pop-Location
-```
-
-End to end demo of the staging agent. It starts a throwaway gateway with generated keys and accounts, runs the agent against
-synthetic files, checks every outcome and deletes everything afterwards:
-
-```powershell
-& $py -B scripts\demo_agent.py
 Push-Location agent
 & $py -m pytest -p no:cacheprovider --basetemp "$rsTestRoot\agent"
 Pop-Location
 ```
 
-Frontend checks and production build:
+**Frontend tests and build.**
 
 ```powershell
 Push-Location frontend
@@ -213,212 +245,108 @@ npm.cmd run build
 Pop-Location
 ```
 
-To use the full workspace in a browser against your own local gateway, follow [docs/deployment.md](docs/deployment.md). It
-covers service configuration, account provisioning and the operator-managed keys. See the [developer guide](docs/developer-guide.md)
-for local runtime and test directory setup.
+To use the workspace in a browser, follow [local operation](docs/deployment.md). It explains the settings, the keys and the first account. The [developer guide](docs/developer-guide.md) has more about the tools.
+
+**Enterprise version.** Its rule sets, services and images are not needed for the steps above. They need PostgreSQL 17, a private configuration outside the repository and images that are named by digest. Start with [operations](docs/enterprise/OPERATIONS.md).
 
 ## Testing
 
-The tests check the security rules above from both sides: what must work and what must be refused. An authorization matrix
-reads the OpenAPI routes and checks anonymous, employee, analyst and administrator access, with
-and without the CSRF token, from a foreign Origin and with a foreign Host. Other tests cover replayed, expired and stale
-releases, a dozen releases racing for one transfer, tampered audit events and checkpoints, upload size boundaries, refused
-file names and content types, links and special files in the staging folder, and crashes at every agent step. The known
-detection misses (shifted copies under rule set v1, re-encoded and compressed copies under both) are tests that assert the
-miss, next to tests that the same shifted and inserted copies block under rule set v2.
+### Academic release
 
-The [final application CI run](https://github.com/UsmanPrime/rootsentinel-dlp/actions/runs/46238036583)
-passed all nine jobs for release `63800af21406e1fc05f053d04a26dd87b8635ecd`.
+The [CI run of the final release](https://github.com/UsmanPrime/rootsentinel-dlp/actions/runs/46238036583) passed all nine jobs for commit `63800af`.
 
-| Scope | Verified evidence |
+| Tests | Result |
 |---|---|
-| CI backend, SQLite | 1,272 passed and 3 skipped on each of Python 3.12 and 3.13 |
-| CI backend, PostgreSQL 17 | 2,093 passed and 3 skipped |
-| CI staging agent | 107 passed and 2 skipped in each of the two Linux jobs and the Windows job. The end-to-end demonstration passed 13 checks in each job. |
-| CI frontend | 104 tests across 12 files passed. Type checking, formatting and the production build also passed. |
-| CI browser and container | Real-browser acceptance and fault handling, and Docker runtime smoke checks passed. |
-| Local verification | The commands above run suites locally. [Verification evidence](docs/evidence/README.md) records separate local acceptance and scanner results. |
-| Live production | On 29 November 2026, the public health endpoint returned HTTP 200, reported the frozen commit and confirmed visitor mode was enabled. The active production policy was not verified. |
-| Most recent recorded hosted check | On 4 December 2026, public health reported commit `9cb8b22`, visitor mode enabled, a 1 MiB general upload limit and a 64 KiB visitor upload limit. Active policy verification required an authorized operator. |
-| Local v6 milestone | Focused SQLite and PostgreSQL tests, frontend checks, browser acceptance and audited rollback passed locally. The milestone still requires full integration CI. |
+| Backend with SQLite, Python 3.12 and 3.13 | 1,272 passed, 3 skipped on each |
+| Backend with PostgreSQL 17 | 2,093 passed, 3 skipped |
+| Staging agent | 107 passed, 2 skipped in each of three jobs |
+| Frontend | 104 passed |
 
-The workflow runs the following checks.
+The [first evaluation](docs/security-evaluation.md) used 79 synthetic cases, and a separate pilot used 24. In the pilot v4 and v5 blocked 8 of 18 protected files each, and v6 blocked 18 of 18. The last recorded check of the live site was on 4 December 2026. It did not verify which rule set was active there.
 
-| Job | What it runs |
-|---|---|
-| `backend (3.12)`, `backend (3.13)` | Backend tests on SQLite, fixture checks, API contract drift check |
-| `postgres` | Backend tests against a PostgreSQL 17 service |
-| `browser` | Builds the interface, serves it from the API with the enforced CSP, and runs the real browser and adversarial suites |
-| `frontend` | Type check, format check, unit tests, production build |
-| `agent (3.12)`, `agent (3.13)` | Agent unit, fault injection, crash recovery and real gateway tests on Linux, the end to end demo, and a publication audit for secrets and private paths |
-| `agent-windows` | Agent tests and the end to end demo on Windows |
-| `container` | Builds the Docker image, checks its size budget, that it refuses to start without an https origin and runs unprivileged, then runs the smoke test (including the deployed commit) before and after a restart |
+### Enterprise version
 
-Security scanners (bandit, pip-audit, npm audit, gitleaks, trivy, actionlint, zizmor) run as steps inside these jobs;
-[docs/ci-security-scanning.md](docs/ci-security-scanning.md) lists what runs where, the thresholds and the suppression process.
-Semgrep and hadolint were run for the verification evidence only; [docs/testing.md](docs/testing.md) lists them.
+| Tests | Date | Result |
+|---|---|---|
+| Complete backend suite on Linux, SQLite and PostgreSQL 17, run in groups | 27 December 2026 | 3,615 passed, 100 skipped |
+| Frontend | 27 December 2026 | 187 passed with one worker. With all workers two tests reached their time limit |
 
-## Security evaluation
+A blind accuracy test followed on 27 December 2026. The plan, the files and the code were fixed before the test, and each rule set ran once. It used 1,380 protected files in 23 groups and 645 ordinary files.
 
-The bundled experiment measures raw fingerprint profiles and policy verdicts against 79 labeled synthetic cases,
-including 70 protected-content or canary cases and nine benign controls. See the
-[measured results](frontend/src/features/evaluation/results.json) and [reproduction procedure](docs/security-evaluation.md)
-for detection rates, latency, exclusions and denominators. The related synthetic samples and limited benign controls
-bound how far the results generalize.
+| Rule set | Caught | Held | Missed | Caught in percent | Ordinary files blocked | Ordinary files held |
+|---|---|---|---|---|---|---|
+| v4 | 359 | 0 | 1,021 | 26.0 | 1 | 0 |
+| v7 | 1,179 | 4 | 197 | 85.4 | 1 | 19 |
+| v8 | 1,273 | 11 | 96 | 92.2 | 1 | 19 |
+| structured v2 | 1,275 | 38 | 67 | 92.4 | 1 | 31 |
 
-A separate [24-case offline pilot](docs/security-evaluation.md#independent-v6-pilot) used two independently authored
-synthetic assets. On the same fixed cases, v4 and v5 each blocked 8 of 18 protected inputs. V6 blocked 18 of 18
-and produced zero false positives among six benign controls. The original benchmark remains available in the
-Evaluation page.
+A held file is not delivered, but it does not count as caught. The total hides weak groups:
 
-A local v6 gateway run with PostgreSQL and a container capped at 0.15 CPU and 512 MiB processed a 918,198-byte ZIP
-in 6.78 s. Two simultaneous uploads took 13.10 s and 14.99 s, with 248.2 MiB peak container memory. The concurrent
-result leaves negligible headroom against the previous 15-second target. Hosted performance readiness remains
-unverified. See [resource measurements](docs/security-evaluation.md#local-resource-measurement).
+| Group below 90 percent | v7 | v8 | structured v2 |
+|---|---|---|---|
+| Text in PNG pictures | 28.3 | 28.3 | 28.3 |
+| Base64 inside another file or archive | 65.0 | 65.0 | 65.0 |
+| Hexadecimal or Base32 inside other text | 76.7 | 76.7 | 83.3 |
+| Base64 inside other text | 85.0 | 85.0 | 85.0 |
+| Renamed Python inside other text | not claimed | 75.0 | 75.0 |
+
+V4 claims only six of the groups. Two of them are below 90 percent: shifted copies with 65.0 and Base64 inside other text with 70.0.
+
+The files are synthetic and come from one generator, so real files can give other numbers. The [results page](docs/enterprise/RESULTS.md) has the intervals, the causes, and the tests of speed, recovery, connectors and release races.
 
 ## Limitations
 
-* **Only the gateway and the staging folder are covered.** USB drives, email, the clipboard, cloud sync and other applications
-  are not monitored. A file copied anywhere other than the staging folder is not seen.
-* **Byte-level detection has format limits.** V4 and later inspect supported Base64 up to two levels. V6 adds
-  limited text and ZIP views. BOM-less UTF-16, wrapped hex and Base32, unsupported compression, and transformations
-  inside v6 views remain outside coverage. Recognized unsupported ZIPs fail closed. See the
-  [detection specification](docs/detection-spec.md#bounded-transformed-views-rs-policy-v6).
-* **Shifted and edited copies may be missed.** Fixed blocks depend on alignment. FastCDC depends on cut points.
-  Winnowing uses unnormalized bytes and requires sufficient coverage and distinct fingerprints. Backfill requires the
-  original bytes because the protected registry retains fingerprints.
-* **Canaries require the exact token.** The active policy determines which decoded views are searched. Retyped or split
-  tokens, screenshots and unsupported formats remain outside coverage. Revoke a token after exposure.
-  See [canary limits](docs/canary-tokens.md#limitations).
-* **Content defined scanning costs CPU.** The chunker is pure Python: about 1.7 seconds for a 1 MiB upload on 0.15 CPU, against
-  0.4 seconds or less for inputs up to 64 KiB. Under `rs-policy-v4` the decode layer adds about 0.4 to 4 seconds for 1 MiB of
-  base64 at that size, and a 1 MiB file built to produce the most decoded segments (base64 alphabet noise in 32 character runs) is
-  estimated at 9 seconds with the two seed assets and 12 seconds with a registry of about 1,700 assets. A scan under that load
-  uses about 65 MiB of memory per MiB of upload, so the upload cap is 1 MiB by default and cannot exceed 2 MiB; two uploads are
-  processed at a time and a third is refused at once with 503 and `Retry-After`. The visitor upload
-  limit of 64 KiB bounds a visitor's worst case at a sixteenth of that. See the
-  [scan time measurements](docs/detection-spec.md#scan-time-under-rs-policy-v4).
-* **One worker.** Rate limits, processing slots and audit ordering assume a single process.
-* **Free tier hosting.** The service sleeps when idle, so the first request waits for a cold start. File checkpoints live on the
-  container's disk and are lost on every restart. Signed tree heads are in the database and survive, but a rollback that removes
-  them too is noticed only by someone who kept an earlier head: the browser tab or the witness script.
-* **The signing key is on the host.** Whoever holds it can sign any tree head. The log shows that recorded events were not
-  changed later; it does not show that every action was recorded.
-* **Shared networks share a limit.** A classroom behind one NAT shares one client bucket of 15 sign-ins a minute.
+* **Only the gateway, the agent folder and the configured routes are covered.** USB drives, the clipboard and other programs are not watched. A file that is copied in another way is not seen.
+* **Detection is not complete.** Encoded values and Python source in indented lines are not recognized. Most text in pictures is missed too. The [policy spec](docs/policy-spec.md#known-limits-of-v7-and-v8) lists more.
+* **Ordinary files can be held.** V7 and v8 held 2.9 percent of the ordinary files in the blind test, and the structured inspection held 4.8 percent.
+* **The live site is a demo.** It runs one process on a free plan, sleeps when nobody uses it, and is meant for synthetic files.
+* **Large files take time.** The hosted image needed 2.9 seconds in the middle case for a file of 1 MB on 0.15 CPU, with one user.
+* **The enterprise version has open points.** No outside key service, cloud account, mail provider or identity provider has been tested. There was no 24 hour test. See [status](docs/enterprise/STATE.md).
 
-## Tech stack
+## Who built what
 
-| Area | Technology |
+The table follows the authors of the commits.
+
+| Area | Usman Ibrahim | Alishba Inam |
+|---|---|---|
+| Detection | Fixed blocks, Merkle core, content defined chunks, canary tokens, Base64 (v4), v6 and the inspection contract | Winnowing (v5), rule sets v7 and v8, document reader, native chunking and the accuracy fixes |
+| Gateway and release | Registry, rules, single use release, audit log, receipts, sign in, visitor mode and live events | Audit export for other tools and streaming intake |
+| Interface | First workspace, Merkle explorer and guided demo | Redesign, evidence views, evaluation page, sign in fixes, enterprise workspace and the browser extension |
+| Agent and hosting | Staging agent, container, deployment and CI with its scanners | |
+| Enterprise services | Tenant service with its structured inspection, row security, witnessed release, delivery routes, images, backup scripts and operations | Workspace for these services |
+| Evaluation and documents | Specifications, operations and result pages | Offline evaluation, 34 case regression set and the final release documents |
+
+### Team
+
+CS-3002 Information Security, FAST-NUCES Islamabad. Topic 3: source code transfer protection and integrity verification.
+
+* Usman Ibrahim (24i-2038), Team Leader and Core Systems Developer
+* Alishba Inam (24i-2036), Lead Frontend and Security Evaluation Developer
+* Amna Zainab (24i-2085), Documentation and Quality Assurance Contributor. This work covered requirements, the technical report, user guidance and the presentation. It is recorded in the [requirements](docs/requirements.md) and has no commits of its own.
+
+## Technology
+
+| Area | Used |
 |---|---|
-| Backend | Python 3.12 and 3.13, FastAPI, Pydantic, SQLAlchemy, Alembic, Uvicorn |
-| Security | `hashlib` SHA-256, HMAC SHA-256 audit chain, Ed25519 signed tree heads (`cryptography`), Argon2id (`argon2-cffi`), enforced CSP |
-| Database | SQLite locally, PostgreSQL (Neon) when hosted, via `psycopg` |
-| Frontend | React 19, React Router, TypeScript, Vite, Lucide icons |
-| Frontend tests | Vitest, Testing Library, jsdom, axe-core, Playwright (browser suite), Prettier |
-| Staging agent | Python standard library only |
-| Delivery | Docker, Render (free tier), GitHub Actions |
+| Backend | Python, FastAPI, Pydantic, SQLAlchemy, Alembic |
+| Security | SHA-256, HMAC, Ed25519, Argon2id, content security policy |
+| Database | SQLite for local work, PostgreSQL when hosted |
+| Frontend | React 19, TypeScript, Vite, Vitest, Playwright |
+| Enterprise additions | PostgreSQL row security, Redis Streams, OIDC, pypdf, Tesseract, optional Rust module for chunking |
+| Delivery | Docker, Render, GitHub Actions |
 
-Exact versions are pinned in `backend/requirements.lock`, `backend/requirements-dev.lock` and `frontend/package-lock.json`.
-The Python lock files carry SHA-256 hashes for every package, so an install refuses a changed or unlisted file.
-
-## Project structure
-
-```text
-rootsentinel-dlp/
-  agent/          staging agent
-    rootsentinel_agent/
-    tests/
-  backend/        gateway API
-    app/
-    migrations/
-    tests/
-  docker/         container entrypoint
-  docs/           specifications, screenshots and verification evidence
-    evidence/
-    screenshots/
-  fixtures/       synthetic test fixture manifests
-  frontend/       React workspace
-    public/
-    src/
-  scripts/        demos, smoke test, browser checks, publication audit
-  Dockerfile
-  render.yaml
-```
+The lock files fix the exact versions, and the Python lock files also contain the hashes of the packages.
 
 ## Documentation
 
-| Document | Contents |
+| Topic | Pages |
 |---|---|
-| [Architecture](docs/architecture.md) | Components, trust boundaries, detection and policy contract |
-| [Threat model](docs/threat-model.md) | Abuse cases, controls, tests and residual risk |
-| [Visitor mode](docs/visitor-mode.md) | Sandboxed visitor sessions, route allowlist, caps and audit arithmetic |
-| [Cryptographic spec](docs/cryptographic-spec.md) | Hash profile, block layout, Merkle trees |
-| [Detection spec](docs/detection-spec.md) | Matching rules and the misses we test for |
-| [Security evaluation](docs/security-evaluation.md) | Synthetic corpus, metrics, latency and audit tamper demonstration |
-| [Policy spec](docs/policy-spec.md) | Versioned policies and thresholds |
-| [Canary tokens](docs/canary-tokens.md) | Honeytokens: user guide, what is stored, limitations |
-| [Transfer spec](docs/transfer-spec.md) | Snapshot, release and transfer states |
-| [Audit spec](docs/audit-spec.md) | HMAC chain, keys, checkpoints and the transparency log |
-| [Staging spec](docs/staging-spec.md) | Agent behaviour, provisioning and crash recovery |
-| [Authentication](docs/authentication.md) | Sessions, roles, CSRF and throttling |
-| [API](docs/api.md) | REST contract ([OpenAPI](docs/openapi.json)) |
-| [Database](docs/database.md) | Schema and migrations |
-| [Frontend](docs/frontend.md) | Routes, design tokens, interaction and the guided demo |
-| [Deployment](docs/deployment.md) | Local operation and the hosted demo |
-| [Demo runbook](docs/demo-runbook.md) | Classroom walkthrough, hosting budget and fallbacks |
-| [Developer guide](docs/developer-guide.md) | Toolchain, storage rules, repository rules |
-| [Testing](docs/testing.md) | Test levels, CI jobs and scanners |
-| [CI security scanning](docs/ci-security-scanning.md) | Scanners in CI: placement, thresholds, suppressions, override process |
-| [Requirements](docs/requirements.md) | Course requirements and traceability |
-| [Research](docs/research.md) | References |
-| [Verification evidence](docs/evidence/README.md) | Measured results, test and scanner records |
-
-## Team
-
-CS-3002 Information Security, FAST-NUCES Islamabad. Topic 3 covers source-code transfer protection and integrity verification.
-The team confirmed the following completed responsibilities.
-
-### Usman Ibrahim (24i-2038)
-
-Team Leader and Core Systems Developer
-
-- Project leadership and system architecture.
-- Core backend and database integration.
-- SHA-256 fingerprinting and Merkle integrity verification.
-- Gateway enforcement and secure file release.
-- Local staging-directory agent.
-- Authentication and authorization.
-- Audit integrity, transparency and HMAC receipts.
-- WebSocket live feed.
-- Backend security and reliability testing.
-- CI/CD, deployment and final system integration.
-
-### Alishba Inam (24i-2036)
-
-Lead Frontend and Security Evaluation Developer
-
-- Frontend design and implementation.
-- Responsive dark glassmorphism interface.
-- Animations and interactive cryptographic visualizations.
-- Winnowing fingerprint detection and policy v5.
-- Empirical security evaluation and comparative charts.
-- ECS audit export.
-- Frontend, accessibility and production UI testing.
-- Responsive login and visitor quota corrections.
-- Technical documentation and demonstration preparation.
-
-### Amna Zainab (24i-2085)
-
-Documentation and Quality Assurance Contributor
-
-- Requirements analysis and deliverable verification.
-- Technical report preparation and proofreading.
-- User guidance and onboarding documentation.
-- Supporting functional testing.
-- Screenshot and demonstration evidence organization.
-- References and bibliography review.
-- Presentation content and academic preparation.
-- Final submission package review.
+| Design | [Architecture](docs/architecture.md), [threat model](docs/threat-model.md), [database](docs/database.md), [API](docs/api.md) with [OpenAPI](docs/openapi.json) |
+| Detection | [Detection](docs/detection-spec.md), [policies](docs/policy-spec.md), [canary tokens](docs/canary-tokens.md), [cryptography](docs/cryptographic-spec.md) |
+| Transfer and audit | [Transfers](docs/transfer-spec.md), [audit](docs/audit-spec.md), [authentication](docs/authentication.md), [staging agent](docs/staging-spec.md), [visitor mode](docs/visitor-mode.md) |
+| Work with the project | [Developer guide](docs/developer-guide.md), [testing](docs/testing.md), [scanners](docs/ci-security-scanning.md), [frontend](docs/frontend.md), [deployment](docs/deployment.md), [demo](docs/demo-runbook.md) |
+| Evidence for the course | [Evaluation](docs/security-evaluation.md), [verification records](docs/evidence/README.md), [requirements](docs/requirements.md), [references](docs/research.md) |
+| Enterprise | [Status](docs/enterprise/STATE.md), [results](docs/enterprise/RESULTS.md), [roadmap](docs/enterprise/ROADMAP.md), [operations](docs/enterprise/OPERATIONS.md) |
 
 ## License
 
