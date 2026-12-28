@@ -1,6 +1,6 @@
 # RootSentinel Enterprise status
 
-The enterprise edition is not deployed. The hosted demonstration runs the academic gateway only, with enterprise features disabled. This page records what is built, what has been proven and what has not. [RESULTS.md](RESULTS.md) has the measured numbers with their dates and limits, [ROADMAP.md](ROADMAP.md) the targets and [OPERATIONS.md](OPERATIONS.md) the operating steps. Last updated on 27 December 2026.
+The organization services are not deployed. The `main` branch holds them together with the gateway, and the hosted demonstration runs the gateway only, with rule set `rs-policy-v4`. This page records what is built, what has been proven and what has not. [RESULTS.md](RESULTS.md) has the measured numbers with their dates and limits, [ROADMAP.md](ROADMAP.md) the targets and [OPERATIONS.md](OPERATIONS.md) the operating steps. Last updated on 28 December 2026.
 
 ## What is built
 
@@ -18,7 +18,7 @@ The enterprise edition is not deployed. The hosted demonstration runs the academ
 
 ## What is proven and how
 
-These are local results on one development machine, taken before publication. The checks on each pull request are the record for the published commits.
+These are local results on one development machine, taken before publication unless a row says otherwise. The checks on each pull request are the record for the published commits.
 
 | Claim | Evidence |
 |---|---|
@@ -35,7 +35,7 @@ These are local results on one development machine, taken before publication. Th
 | Native CDC parity | 1512 inputs with no difference from the Python boundaries |
 | Incident listing | 100,000 incidents on PostgreSQL over HTTP, 95th percentile 149 ms |
 | Documents | Sample files from nine libraries are allowed, and protected text in any read part is blocked. In the blind test 60 of 60 Word files and 55 of 60 PDF files made by Microsoft Word were blocked |
-| Hosted image unaffected | Builds, migrates to revision 0030, answers the health check and sends no SQL while idle for 15 minutes |
+| Hosted image | Builds, migrates to revision 0032 and answers the health check. In a rehearsal on one computer on 28 December 2026 it was idle for 20 minutes and sent SQL only to clean up one expired approval |
 | Agent and frontend | Agent and frontend test suites, type check and both builds |
 | 34 enterprise cases | Behave as recorded under `rs-policy-v7` and `rs-policy-v8`. This is a regression set and not a blind holdout |
 
@@ -55,7 +55,7 @@ These are local results on one development machine, taken before publication. Th
 | Workspace screens and Chromium extension with a real identity provider | One recorded browser run each, on one machine, with synthetic data and a synthetic provider. No run in a managed browser of an organization |
 | Windows service | No recorded run on a real service manager |
 | Compose environment | Started from nothing once with synthetic services, an additional file for volumes and a synthetic identity provider. Without the document reader |
-| Manual jobs `release-race` and `image-evidence` | They cannot be started today. GitHub needs the workflow file on the default branch, and `main` does not have it |
+| Manual jobs `release-race` and `image-evidence` | Not run on GitHub. They start by hand, which GitHub allows once `enterprise.yml` is on `main`. `image-evidence` runs only on an `enterprise/` branch |
 | Loss of stored uploads or of the witness state, restore of an old backup | Not tested. Only the database was restored |
 | Signed image attestation | Not run |
 

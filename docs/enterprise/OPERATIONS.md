@@ -1,10 +1,10 @@
 # Enterprise deployment and recovery
 
-Use an enterprise branch, separate credentials, dedicated services and an approved private configuration directory. Keep new delivery held while replacing the API or worker, changing a snapshot backend, or restoring state. Both the API and worker must share the same tenant, database revision, wake configuration, snapshot namespace and inspection profile. Retain the prior image by immutable digest.
+This page is about the organization services. The gateway that the live site runs from `main` is covered in [deployment](../deployment.md). For the organization services, use separate credentials, dedicated services and an approved private configuration directory. Keep new delivery held while replacing the API or worker, changing a snapshot backend, or restoring state. Both the API and worker must share the same tenant, database revision, wake configuration, snapshot namespace and inspection profile. Retain the prior image by immutable digest.
 
 ## Build and verification
 
-The manual enterprise image workflow uses a digest-pinned Python base. It uploads the image archive only after vulnerability scanning and verification of signed provenance and the SPDX SBOM predicate for that exact archive. Verify the downloaded object with the recorded archive checksum, reviewed source commit and approved signer workflow.
+The manual enterprise image workflow runs on an `enterprise/` branch and uses a digest-pinned Python base. It uploads the image archive only after vulnerability scanning and verification of signed provenance and the SPDX SBOM predicate for that exact archive. Verify the downloaded object with the recorded archive checksum, reviewed source commit and approved signer workflow.
 
 ```powershell
 & .\scripts\verify_enterprise_artifact.ps1 -ImageArchive $env:RS_APPROVED_IMAGE_ARCHIVE -Repository $env:RS_APPROVED_REPOSITORY -Commit $env:RS_APPROVED_COMMIT -ExpectedSha256 $env:RS_APPROVED_IMAGE_SHA256

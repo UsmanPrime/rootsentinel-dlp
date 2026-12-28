@@ -1,7 +1,8 @@
 # Database schema and migrations
 
-SQLAlchemy 2.0 maps nineteen application tables (twelve in `backend/app/models.py`,
-seven in `backend/app/gateway_models.py`); Alembic adds its version table.
+SQLAlchemy 2.0 maps 50 application tables: 18 in `backend/app/models.py`, 7 in `backend/app/gateway_models.py`
+and 25 for the organization services in other modules. Alembic adds its version table. This page describes the
+gateway tables up to migration `0008`.
 Identifiers are UUID strings except the singleton registry state's fixed key.
 UTC timestamps are timezone-aware in Python/PostgreSQL; SQLite stores UTC values
 and the type adapter restores timezone information on reads.

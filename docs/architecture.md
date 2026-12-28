@@ -169,14 +169,14 @@ sequenceDiagram
   User->>API: Authenticated raw synthetic bytes + CSRF
   API->>API: Validate Origin, role, size/capacity
   API->>Intake: Stream to private temporary handle
-  Intake-->>API: Frozen bytes + random ID; close temporary file
+  Intake-->>API: Frozen bytes + random ID, close temporary file
   API->>Scan: Actor, display name, frozen input
   Scan->>Scan: SHA-256, fixed chunks, Merkle commitment
   Scan->>DB: Begin transaction and lock registry state
   DB-->>Scan: Stable revision and policy version
   Scan->>DB: Indexed exact and batched chunk queries
   Scan->>Scan: Group evidence and evaluate policy
-  Scan->>DB: Persist evaluation, matches and decision; commit
+  Scan->>DB: Persist evaluation, matches and decision, commit
   Scan-->>API: Evidence and decision, release_authorized=false
   API-->>User: Typed JSON
 ```
@@ -203,11 +203,11 @@ sequenceDiagram
   participant Checkpoint as Independent checkpoint
   Browser->>Gateway: POST transfer + session/CSRF/idempotency UUID
   Gateway->>Snapshot: Freeze bounded bytes under generated ID
-  Gateway->>RegistryLock: Lock; run existing scan/policy
+  Gateway->>RegistryLock: Lock, run existing scan/policy
   Gateway->>Audit: Commit decision and incident if BLOCK
   Gateway-->>Browser: Evidence and state
   Browser->>Gateway: POST release
-  Gateway->>RegistryLock: Lock; current revisions and ownership
+  Gateway->>RegistryLock: Lock, check current revisions and ownership
   Gateway->>Audit: Verify chain, head and checkpoint
   Gateway->>Snapshot: Capture immutable bytes, verify digest/length
   Gateway->>Audit: Commit single-use RELEASE_STARTED
