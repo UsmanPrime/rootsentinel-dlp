@@ -1,0 +1,5 @@
+# Isolated document worker only. The gateway does not install or import this dependency.
+defusedxml==0.7.1 \
+    --hash=sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61
+pypdf==7.3.1 \
+    --hash=sha256:2068a8b29c28e498eb1c1fe531c53ef8f9be323252cb42fb9b3d1d3190ea91c3

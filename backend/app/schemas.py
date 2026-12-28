@@ -37,7 +37,7 @@ class AuthView(Schema):
     visitor: VisitorInfo | None = None
 
 
-RuleSet = Literal["rs-policy-v1", "rs-policy-v2", "rs-policy-v3", "rs-policy-v4", "rs-policy-v5", "rs-policy-v6"]
+RuleSet = Literal["rs-policy-v1", "rs-policy-v2", "rs-policy-v3", "rs-policy-v4", "rs-policy-v5", "rs-policy-v6", "rs-policy-v7", "rs-policy-v8"]
 
 
 class PolicyInput(Schema):
@@ -49,6 +49,14 @@ class PolicyInput(Schema):
     # Only with rs-policy-v2, rs-policy-v3 and rs-policy-v4. Omitted: the previous value, or the documented default.
     cdc_threshold: int | None = Field(default=None, ge=1, le=10485760, strict=True)
     winnowing_threshold: int | None = Field(default=None, ge=128, le=2097152, strict=True)
+    # Only with rs-policy-v8, and required there unless it is zero: the current assets that have no source profile.
+    confirm_unindexed_assets: int | None = Field(default=None, ge=0, strict=True)
+
+
+class PolicyOptionsView(Schema):
+    """What an administrator can select on this server."""
+    rule_sets: list[str]
+    unindexed_assets: int | None  # current assets that rs-policy-v8 cannot compare as source; None when it is not on offer
 
 
 class PolicyView(Schema):
@@ -61,6 +69,8 @@ class PolicyView(Schema):
     rule_set: str = "rs-policy-v1"
     cdc_threshold: int | None = None
     winnowing_threshold: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Only in the answer to a change that selects rs-policy-v8.
+    unindexed_assets: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProfileView(Schema):
@@ -157,6 +167,19 @@ class MatchView(Schema):
     blocks: list[BlockEvidence]
 
 
+class SourceMatchInfo(Schema):
+    matched_tokens: int
+    total_tokens: int
+    structural_matches: int
+
+
+class SourceBackfillView(Schema):
+    profile_id: str
+    version_id: str
+    registry_revision: int
+    added: bool
+
+
 class ProfileMatch(Schema):
     """What one profile found for one protected asset version. Intervals are merged half-open byte runs of the
     submitted file; matched_chunks counts the distinct submitted chunks of that profile that matched."""
@@ -167,6 +190,7 @@ class ProfileMatch(Schema):
     coverage: Coverage
     intervals: list[tuple[int, int]]
     distinct_fingerprints: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    source: SourceMatchInfo | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class EncodingInfo(Schema):
@@ -199,6 +223,18 @@ class TransformInfo(Schema):
     member_index: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class ContentViewInfo(Schema):
+    """Occurrence lineage. Match intervals are relative to this view."""
+    id: str
+    path: tuple[str, ...]
+    parent_id: str | None
+    transform_id: str | None
+    ordinal: int | None
+    parent_span: tuple[int, int] | None
+    size: int
+    depth: int
+
+
 class ProfileEvidence(Schema):
     profile_id: str
     chunk_count: int
@@ -206,6 +242,9 @@ class ProfileEvidence(Schema):
     # Left out of the output when absent (this field only), so the evidence of rule sets v1 to v3 is unchanged.
     encoding: EncodingInfo | None = Field(default=None, exclude_if=lambda value: value is None)
     transform: TransformInfo | None = Field(default=None, exclude_if=lambda value: value is None)
+    view: ContentViewInfo | None = Field(default=None, exclude_if=lambda value: value is None)
+    # rs-policy-v7 and later: different pictures that were matched by their bytes only. Nothing read what they show.
+    uninspected_images: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DetectionView(Schema):

@@ -30,16 +30,16 @@ from .gateway_models import AuditHead, Transfer
 from . import feed
 from .feed_api import install_feed_routes
 from .visitors import LOG as VISITOR_LOG, VisitorService, visitor_user_ids
-from .policy import active_policy, change_policy, policy_view
+from .policy import active_policy, change_policy, policy_options, policy_view
 from .registry import (add_missing_profiles, asset_view, bound_lock_wait, is_lock_timeout, lock_state,
                        manifest_for, register, retire, version_fingerprint, version_view)
 from .scans import get_scan, needs_winnowing, predecode, run_scan
 from .schemas import (
     AssetPage, AssetView, AuthView, ErrorView, IntegrityInput, IntegrityView, Label,
-    LoginInput, PolicyInput, PolicyPage, PolicyView, ProfileView, ProofView, ScanPage, ScanSummary,
-    ScanView, UserView, VersionView, VersionSummary,
+    LoginInput, PolicyInput, PolicyOptionsView, PolicyPage, PolicyView, ProfileView, ProofView, ScanPage, ScanSummary,
+    ScanView, SourceBackfillView, UserView, VersionView, VersionSummary,
 )
-from . import profiles, winnowing_eval
+from . import profiles, source_fingerprints, source_registry, winnowing_eval
 from .settings import Settings
 from .transfers import Gateway
 from .gateway_api import install_routes
@@ -314,12 +314,17 @@ class RequestGuard:
                 await error_response("INTERNAL_ERROR", 503)(scope, receive, secured_send)
 
 
-def create_app(settings: Settings | None = None):
+def create_app(settings: Settings | None = None, *, signing_provider=None, release_trust=None, document_extractor=None,
+               cdc_backend="python"):
+    from .crypto.cdc_native import BackendMiddleware, validate_backend
+
+    validate_backend(cdc_backend)
     settings = settings or Settings.from_environment()
     settings.prepare_storage()
     db = Database(settings.database_url)
     auth = AuthService(db, settings)
-    gateway = Gateway(db, settings)
+    gateway = Gateway(db, settings, signing_provider=signing_provider, release_trust=release_trust,
+                      document_extractor=document_extractor)
     visitors = VisitorService(db, settings, gateway.audit)
     auth.visitors, gateway.visitors = visitors, visitors
     hub = feed.FeedHub()
@@ -397,6 +402,9 @@ def create_app(settings: Settings | None = None):
     app.state.gateway, app.state.visitors, app.state.feed = gateway, visitors, hub
     app.state.intake_slots = anyio.CapacityLimiter(2)
     app.add_middleware(RequestGuard, settings=settings)
+
+    if cdc_backend != "python":
+        app.add_middleware(BackendMiddleware, backend=cdc_backend)
 
     @app.exception_handler(DomainError)
     async def domain_error(_, exc):
@@ -570,6 +578,23 @@ def create_app(settings: Settings | None = None):
                 return version_view(s, str(asset_id), version_id)
         return await intake(request, action, actor, memory_only=True)
 
+    @app.post("/api/v1/assets/{asset_id}/profiles/python", response_model=SourceBackfillView, openapi_extra=RAW_BODY)
+    async def backfill_python_source(asset_id: UUID, request: Request, actor: Actor,
+                                     expected_version: Annotated[int, Query(ge=1)]):
+        actor.require("ADMIN")
+        if not settings.enterprise_detection_enabled:
+            raise DomainError("ENTERPRISE_POLICY_DISABLED", 409)
+
+        def action(snapshot):
+            with db.transaction() as s:
+                version, revision, added = source_registry.backfill(s, actor, str(asset_id), expected_version, snapshot.data)
+                if added:
+                    gateway.audit.append(s, "ASSET_PROFILE_ADDED", actor.id, str(asset_id), registry_revision=revision)
+                return SourceBackfillView(profile_id=source_fingerprints.PROFILE_ID, version_id=version,
+                                          registry_revision=revision, added=added)
+
+        return await intake(request, action, actor, memory_only=True)
+
     @app.get("/api/v1/assets/{asset_id}", response_model=AssetView)
     def asset(asset_id: UUID, actor: Actor):
         actor.require("ADMIN", "ANALYST")
@@ -636,10 +661,16 @@ def create_app(settings: Settings | None = None):
         with db.transaction() as s:
             return PolicyPage(items=[policy_view(p) for p in s.scalars(select(PolicyVersion).order_by(PolicyVersion.number.desc()).offset(offset).limit(limit))], offset=offset, limit=limit)
 
+    @app.get("/api/v1/policies/options", response_model=PolicyOptionsView)
+    def available_policies(actor: Actor):
+        """The rule sets this server offers, and what rs-policy-v8 would not compare. The policy page reads it when needed."""
+        with db.transaction() as s:
+            return policy_options(s, actor, enterprise_enabled=settings.enterprise_detection_enabled)
+
     @app.post("/api/v1/policies", response_model=PolicyView, status_code=201)
     def update_policy(body: PolicyInput, actor: Actor):
         with db.transaction() as s:
-            result = change_policy(s, actor, body)
+            result = change_policy(s, actor, body, enterprise_enabled=settings.enterprise_detection_enabled, confirmation=True)
             gateway.audit.append(s, "POLICY_CHANGED", actor.id, result.id, policy_id=result.id)
             return result
 
@@ -660,7 +691,9 @@ def create_app(settings: Settings | None = None):
                             if actor.role == "VISITOR":
                                 lock_state(s)
                                 visitors.consume_submission(s, actor, audited=False)
-                            return run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared)
+                            return run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared,
+                                            enterprise_enabled=settings.enterprise_detection_enabled,
+                                            document_extractor=gateway.document_extractor)
                     except winnowing_eval.PreparationRequired:
                         if attempt:
                             raise DomainError("POLICY_UNAVAILABLE", 503) from None

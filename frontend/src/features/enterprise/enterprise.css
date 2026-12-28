@@ -1,0 +1,57 @@
+/* Layout of the enterprise workspace. Colours and controls come from the shared style sheets. */
+main.workspace {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 24px clamp(16px, 4vw, 40px) 64px;
+  overflow-wrap: anywhere;
+}
+main.workspace h2 {
+  margin: 40px 0 12px;
+}
+main.workspace :is(form, section section) {
+  margin: 16px 0;
+}
+main.workspace button {
+  min-height: 36px;
+  margin: 4px 8px 4px 0;
+  padding: 6px 12px;
+}
+main.workspace :is(label, dl, table) {
+  margin: 8px 0;
+}
+main.workspace label:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+main.workspace label > input[type="checkbox"] {
+  flex: none;
+  margin: 0;
+}
+main.workspace li {
+  margin: 8px 0;
+}
+main.workspace a {
+  display: inline-block;
+  margin: 4px 16px 4px 0;
+}
+main.workspace .confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 4px 0;
+  padding: 8px 12px;
+  border: 1px solid #b8756a;
+  border-radius: 6px;
+}
+main.workspace [role="alert"] {
+  margin: 8px 0;
+  padding: 10px 14px;
+  border: 1px solid #b8756a;
+  border-radius: 6px;
+  background: #352223;
+}
+main.workspace :is(h1, h2)[tabindex="-1"]:focus-visible {
+  outline-offset: 4px;
+}

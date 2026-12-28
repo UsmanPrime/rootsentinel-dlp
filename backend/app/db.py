@@ -1,4 +1,5 @@
 """One session per unit of work. Alembic, not create_all, owns the schema."""
+import contextlib
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -26,7 +27,11 @@ class UTCDateTime(TypeDecorator):
         return value.astimezone(timezone.utc) if value else None
 
     def process_result_value(self, value, dialect):
-        return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
 
 
 class Base(DeclarativeBase):
@@ -34,7 +39,7 @@ class Base(DeclarativeBase):
 
 
 class Database:
-    def __init__(self, url: str):
+    def __init__(self, url: str, *, read_only_seconds: int | None = None):
         args = {"check_same_thread": False, "timeout": 15} if url.startswith("sqlite:") else {}
         # A small pool for one worker on a free database: at most 2 idle and 4 open connections. Connections are
         # replaced after 280 s (below the usual 300 s idle cut-off of hosted PostgreSQL) and checked on checkout.
@@ -46,6 +51,17 @@ class Database:
             def configure(connection, _):
                 connection.execute("PRAGMA foreign_keys=ON")
                 connection.execute("PRAGMA busy_timeout=15000")
+        if read_only_seconds is not None:
+            # Set by the server for every later transaction of the connection, so no statement in this process can write.
+            statements = (("PRAGMA query_only=ON",) if self.engine.dialect.name == "sqlite" else
+                          ("SET default_transaction_read_only = on", f"SET statement_timeout = {int(read_only_seconds * 1000)}"))
+
+            @event.listens_for(self.engine, "connect")
+            def restrict(connection, _):
+                with contextlib.closing(connection.cursor()) as cursor:
+                    for statement in statements:
+                        cursor.execute(statement)
+                connection.commit()
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
 
     @contextmanager

@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { SlidersHorizontal } from "lucide-react";
-import { api, jsonBody } from "../../api";
+import { api, ApiError, jsonBody } from "../../api";
 import {
   Dialog,
   Failure,
@@ -15,7 +15,12 @@ import { useAction, useGet, useTitle } from "../../lib/hooks";
 import { date, short } from "../../lib/errors";
 import { isPrivileged, useSession } from "../../lib/session";
 import { useToast } from "../../lib/toast";
-import type { PolicyPage, PolicyView } from "../../lib/contracts";
+import type {
+  PolicyInput,
+  PolicyOptionsView,
+  PolicyPage,
+  PolicyView,
+} from "../../lib/contracts";
 
 const RULE_SET_V1 = "rs-policy-v1";
 const RULE_SET_V2 = "rs-policy-v2";
@@ -23,8 +28,27 @@ const RULE_SET_V3 = "rs-policy-v3";
 const RULE_SET_V4 = "rs-policy-v4";
 const RULE_SET_V5 = "rs-policy-v5";
 const RULE_SET_V6 = "rs-policy-v6";
+const RULE_SET_V7 = "rs-policy-v7";
+const RULE_SET_V8 = "rs-policy-v8";
+/** Always on offer. The server says whether it also offers the additional rule sets. */
+const RULE_SETS: Record<string, string> = {
+  [RULE_SET_V1]: "fixed blocks only",
+  [RULE_SET_V2]: "fixed blocks and content-defined chunks",
+  [RULE_SET_V3]: "adds canary tokens, which always block",
+  [RULE_SET_V4]: "also looks inside base64 encoded content",
+  [RULE_SET_V5]: "adds winnowing coverage",
+  [RULE_SET_V6]: "adds text, decoding and ZIP inspection",
+};
+const ADDITIONAL_RULE_SETS: Record<string, string> = {
+  [RULE_SET_V7]: "adds nested archives and encodings",
+  [RULE_SET_V8]: "adds comparison of Python source",
+};
+const usesInspection = (ruleSet: string | null | undefined) =>
+  ruleSet === RULE_SET_V7 || ruleSet === RULE_SET_V8;
 const usesWinnowing = (ruleSet: string | null | undefined) =>
-  ruleSet === RULE_SET_V5 || ruleSet === RULE_SET_V6;
+  ruleSet === RULE_SET_V5 || ruleSet === RULE_SET_V6 || usesInspection(ruleSet);
+const assetCount = (count: number, one: string, many: string) =>
+  `${count.toLocaleString()} current ${count === 1 ? `asset ${one}` : `assets ${many}`}`;
 /** Rule sets that evaluate content-defined chunks and so carry a content-defined threshold. */
 const usesContentChunks = (ruleSet: string | null | undefined) =>
   ruleSet === RULE_SET_V2 ||
@@ -44,8 +68,29 @@ export default function Policies() {
   const [ruleSet, setRuleSet] = useState<string>();
   const [thresholdError, setThresholdError] = useState("");
   const toast = useToast();
-  const [saved, setSaved] = useState<number>();
+  const [saved, setSaved] = useState<PolicyView>();
+  const [confirmed, setConfirmed] = useState(false);
   const active = useGet<PolicyView>("/policies/active");
+  const isAdmin = auth!.user.role === "ADMIN";
+  const options = useGet<PolicyOptionsView>(
+    isAdmin && (edit || active.data?.rule_set === RULE_SET_V8)
+      ? "/policies/options"
+      : null,
+  );
+  const unindexed = options.data?.unindexed_assets ?? 0;
+  useEffect(() => setConfirmed(false), [unindexed, edit]);
+  const current = active.data?.rule_set ?? RULE_SET_V1;
+  const offered: Record<string, string> = {
+    ...RULE_SETS,
+    ...Object.fromEntries(
+      Object.entries(ADDITIONAL_RULE_SETS).filter(([name]) =>
+        options.data?.rule_sets.includes(name),
+      ),
+    ),
+  };
+  const selected = ruleSet ?? current;
+  // An active rule set that this page or this server does not offer. It is sent back only as "no change".
+  const kept = !(selected in offered);
   const history = useGet<PolicyPage>(
     isPrivileged(auth!.user.role)
       ? `/policies/history?limit=10&offset=${offset}`
@@ -59,7 +104,7 @@ export default function Policies() {
       setThresholdError("Enter a whole number of bytes from 1 to 10,485,760.");
       return;
     }
-    const ruleSet = String(values.get("rule_set"));
+    const ruleSet = kept ? undefined : selected;
     const cdcThreshold = Number(values.get("cdc_threshold"));
     const winnowingThreshold = Number(values.get("winnowing_threshold"));
     if (
@@ -84,29 +129,45 @@ export default function Policies() {
       );
       return;
     }
+    if (ruleSet === RULE_SET_V8 && unindexed > 0 && !confirmed) {
+      setThresholdError(
+        "Confirm the number of assets that this rule set does not compare.",
+      );
+      return;
+    }
     setThresholdError("");
+    const body: PolicyInput = {
+      expected_version: active.data!.id,
+      block_enabled: values.get("enabled") === "on",
+      threshold,
+      ...(ruleSet ? { rule_set: ruleSet as PolicyInput["rule_set"] } : {}),
+      ...(usesContentChunks(ruleSet) ? { cdc_threshold: cdcThreshold } : {}),
+      ...(usesWinnowing(ruleSet)
+        ? { winnowing_threshold: winnowingThreshold }
+        : {}),
+      ...(ruleSet === RULE_SET_V8 && unindexed > 0
+        ? { confirm_unindexed_assets: unindexed }
+        : {}),
+    };
     void action
       .run(() =>
-        api<PolicyView>(
-          "/policies",
-          jsonBody({
-            expected_version: active.data!.id,
-            block_enabled: values.get("enabled") === "on",
-            threshold,
-            rule_set: ruleSet,
-            ...(usesContentChunks(ruleSet)
-              ? { cdc_threshold: cdcThreshold }
-              : {}),
-            ...(usesWinnowing(ruleSet)
-              ? { winnowing_threshold: winnowingThreshold }
-              : {}),
-          }),
-          auth!.csrf_token,
+        api<PolicyView>("/policies", jsonBody(body), auth!.csrf_token).catch(
+          (error: unknown) => {
+            // The number of assets changed in the meantime. Read it again and ask again.
+            if (
+              error instanceof ApiError &&
+              error.code === "SOURCE_UNINDEXED_CONFIRMATION_REQUIRED"
+            ) {
+              setConfirmed(false);
+              options.refresh();
+            }
+            throw error;
+          },
         ),
       )
       .then((v) => {
         if (v) {
-          setSaved(v.number);
+          setSaved(v);
           toast(`Policy version ${v.number} is active`);
           setEdit(false);
           active.refresh();
@@ -121,7 +182,7 @@ export default function Policies() {
         title="Policies"
         description="Detection supplies evidence. Versioned policy determines the outcome. Only the gateway can authorize a release."
         actions={
-          auth!.user.role === "ADMIN" &&
+          isAdmin &&
           active.data && (
             <button
               className="button primary"
@@ -145,8 +206,17 @@ export default function Policies() {
       />
       {saved && (
         <Notice tone="success">
-          Policy version {saved} is now active. Older transfer approvals must be
-          reevaluated by submitting a new transfer.
+          Policy version {saved.number} is now active. Older transfer approvals
+          must be reevaluated by submitting a new transfer.
+          {saved.unindexed_assets
+            ? ` ${assetCount(saved.unindexed_assets, "is", "are")} not compared as source.`
+            : ""}
+        </Notice>
+      )}
+      {!edit && current === RULE_SET_V8 && unindexed > 0 && (
+        <Notice>
+          {assetCount(unindexed, "has", "have")} no source profile. A renamed
+          copy of that code is not recognized.
         </Notice>
       )}
       {active.loading && <Loading />}
@@ -176,19 +246,27 @@ export default function Policies() {
               </div>
               <div>
                 <span className="field-caption">RULE SET</span>
-                <strong>{active.data.rule_set ?? RULE_SET_V1}</strong>
+                <strong>{current}</strong>
                 <p>
-                  {active.data.rule_set === RULE_SET_V6
-                    ? "Adds bounded UTF-16, CRLF, hexadecimal, Base32 and ZIP inspection after a v5 ALLOW."
-                    : active.data.rule_set === RULE_SET_V5
-                      ? "Evaluates winnowing in the upload and decoded base64 content alongside the existing detection profiles."
-                      : active.data.rule_set === RULE_SET_V4
-                        ? "Everything in rs-policy-v3, also applied to content found inside base64 (up to two levels). Each decoded segment and each depth is judged on its own; nothing is added up across depths or with the file itself."
-                        : active.data.rule_set === RULE_SET_V3
-                          ? "Fixed blocks, content-defined chunks and canary tokens. A registered canary always blocks, whatever the thresholds."
-                          : active.data.rule_set === RULE_SET_V2
-                            ? "Evaluates fixed blocks and content-defined chunks."
-                            : "Evaluates fixed blocks only. Shifted copies are missed."}
+                  {usesInspection(current)
+                    ? `Everything in rs-policy-v6, then a bounded inspection of nested archives and encodings.${
+                        current === RULE_SET_V8
+                          ? " Python source is also compared with names left out."
+                          : ""
+                      } Pictures are matched by their bytes only and are counted in the evidence.`
+                    : !(current in RULE_SETS)
+                      ? "This page does not know this rule set. The server evaluates it."
+                      : active.data.rule_set === RULE_SET_V6
+                        ? "Adds bounded UTF-16, CRLF, hexadecimal, Base32 and ZIP inspection after a v5 ALLOW."
+                        : active.data.rule_set === RULE_SET_V5
+                          ? "Evaluates winnowing in the upload and decoded base64 content alongside the existing detection profiles."
+                          : active.data.rule_set === RULE_SET_V4
+                            ? "Everything in rs-policy-v3, also applied to content found inside base64 (up to two levels). Each decoded segment and each depth is judged on its own; nothing is added up across depths or with the file itself."
+                            : active.data.rule_set === RULE_SET_V3
+                              ? "Fixed blocks, content-defined chunks and canary tokens. A registered canary always blocks, whatever the thresholds."
+                              : active.data.rule_set === RULE_SET_V2
+                                ? "Evaluates fixed blocks and content-defined chunks."
+                                : "Evaluates fixed blocks only. Shifted copies are missed."}
                 </p>
               </div>
               <div>
@@ -255,7 +333,7 @@ export default function Policies() {
                   threshold and share at least four distinct fingerprints.
                 </li>
               )}
-              {active.data.rule_set === RULE_SET_V6 && (
+              {(current === RULE_SET_V6 || usesInspection(current)) && (
                 <li>
                   <strong>Transformed content inspection.</strong> After a v5
                   ALLOW, the server checks each view on its own with exact,
@@ -360,33 +438,55 @@ export default function Policies() {
                 Rule set
                 <select
                   name="rule_set"
-                  value={ruleSet ?? active.data.rule_set ?? RULE_SET_V1}
+                  value={selected}
                   onChange={(e) => {
                     setRuleSet(e.target.value);
                     setThresholdError("");
                   }}
                 >
-                  <option value={RULE_SET_V1}>
-                    rs-policy-v1 · fixed blocks only
-                  </option>
-                  <option value={RULE_SET_V2}>
-                    rs-policy-v2 · fixed blocks and content-defined chunks
-                  </option>
-                  <option value={RULE_SET_V3}>
-                    rs-policy-v3 · adds canary tokens, which always block
-                  </option>
-                  <option value={RULE_SET_V4}>
-                    rs-policy-v4 · also looks inside base64 encoded content
-                  </option>
-                  <option value={RULE_SET_V5}>
-                    rs-policy-v5 · adds winnowing coverage
-                  </option>
-                  <option value={RULE_SET_V6}>
-                    rs-policy-v6 · adds text, decoding and ZIP inspection
-                  </option>
+                  {Object.entries(offered).map(([name, summary]) => (
+                    <option key={name} value={name}>
+                      {name} · {summary}
+                    </option>
+                  ))}
+                  {!(current in offered) && (
+                    <option value={current}>{current} · active now</option>
+                  )}
                 </select>
               </label>
-              {usesContentChunks(ruleSet ?? active.data.rule_set) && (
+              {options.loading && (
+                <p className="help-text">Loading available rule sets</p>
+              )}
+              {kept && !options.loading && (
+                <Notice>
+                  This page cannot change the settings of {selected}, so the
+                  rule set stays as it is with its own thresholds. Select
+                  another one to replace it.
+                </Notice>
+              )}
+              {selected === RULE_SET_V8 && !kept && unindexed > 0 && (
+                <>
+                  <Notice>
+                    {assetCount(unindexed, "has", "have")} no source profile.
+                    This rule set does not recognize a renamed copy of that
+                    code. Add a source profile to each Python asset to close the
+                    gap.
+                  </Notice>
+                  <label className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={confirmed}
+                      onChange={(e) => {
+                        setConfirmed(e.target.checked);
+                        setThresholdError("");
+                      }}
+                    />
+                    I understand that {assetCount(unindexed, "is", "are")} not
+                    compared as source
+                  </label>
+                </>
+              )}
+              {!kept && usesContentChunks(selected) && (
                 <label>
                   Minimum bytes in shared content-defined chunks
                   <input
@@ -407,7 +507,7 @@ export default function Policies() {
                   />
                 </label>
               )}
-              {usesWinnowing(ruleSet ?? active.data.rule_set) && (
+              {!kept && usesWinnowing(selected) && (
                 <label>
                   Minimum bytes covered by winnowing fingerprints
                   <input
@@ -455,7 +555,10 @@ export default function Policies() {
                 >
                   Cancel
                 </button>
-                <button className="button primary" disabled={action.busy}>
+                <button
+                  className="button primary"
+                  disabled={action.busy || options.loading}
+                >
                   Confirm new version
                 </button>
               </div>

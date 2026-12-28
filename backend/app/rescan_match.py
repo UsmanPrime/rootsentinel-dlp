@@ -117,7 +117,7 @@ class Rows:
     canary: dict         # token hash -> canary id
 
 
-def _fetch(s, column, keys, build, row_limit):
+def fetch_indexed(s, column, keys, build, row_limit):
     """Run ``build(predicate)`` for the keys. On PostgreSQL the keys are one array parameter, so the number of
     round trips does not depend on the number of keys. SQLite limits the bound variables of a statement, so
     there the keys go in batches of SQLITE_BINDS."""
@@ -149,24 +149,24 @@ def fetch_rows(s, layers: list[LayerKeys], *, row_limit=None) -> Rows:
     live = (Asset.retired.is_(False), Asset.current_version == AssetVersion.number, *synthetic_scope(s))
     fixed_scope = (*live, AssetVersion.profile_id == PROFILE_ID)
     exact: dict = defaultdict(list)
-    for version_id, asset_id, size, digest in _fetch(s, AssetVersion.file_sha256, exact_keys, lambda p: select(
+    for version_id, asset_id, size, digest in fetch_indexed(s, AssetVersion.file_sha256, exact_keys, lambda p: select(
             AssetVersion.id, AssetVersion.asset_id, AssetVersion.file_size, AssetVersion.file_sha256).join(Asset)
             .where(*fixed_scope, p).order_by(AssetVersion.id), row_limit):
         exact[digest].append((version_id, asset_id, size))
     fixed: dict = defaultdict(list)
-    for version_id, index, length, digest, asset_id in _fetch(s, AssetChunk.sha256, fixed_keys, lambda p: select(
+    for version_id, index, length, digest, asset_id in fetch_indexed(s, AssetChunk.sha256, fixed_keys, lambda p: select(
             AssetChunk.version_id, AssetChunk.index, AssetChunk.length, AssetChunk.sha256, AssetVersion.asset_id)
             .join(AssetVersion).join(Asset).where(*fixed_scope, p).order_by(AssetChunk.version_id, AssetChunk.index), row_limit):
         fixed[digest].append((version_id, index, length, asset_id))
     content: dict = defaultdict(list)
-    for version_id, asset_id, digest, length in _fetch(s, AssetCdcChunk.sha256, cdc_keys, lambda p: select(
+    for version_id, asset_id, digest, length in fetch_indexed(s, AssetCdcChunk.sha256, cdc_keys, lambda p: select(
             AssetCdcChunk.version_id, AssetVersion.asset_id, AssetCdcChunk.sha256, AssetCdcChunk.length)
             .select_from(AssetCdcChunk).join(AssetVersion, AssetCdcChunk.version_id == AssetVersion.id)
             .join(Asset, AssetVersion.asset_id == Asset.id).where(*live, p).distinct()
             .order_by(AssetCdcChunk.version_id, AssetCdcChunk.sha256), row_limit):
         content[digest].append((version_id, asset_id, length))
     scope = (CanaryToken.synthetic.is_(True),) if s.info.get("synthetic_only") else ()
-    canary = {digest: canary_id for canary_id, digest in _fetch(s, CanaryToken.token_hash, canary_keys, lambda p: select(
+    canary = {digest: canary_id for canary_id, digest in fetch_indexed(s, CanaryToken.token_hash, canary_keys, lambda p: select(
         CanaryToken.id, CanaryToken.token_hash).where(CanaryToken.revoked_at.is_(None), *scope, p), row_limit)}
     return Rows(exact, fixed, content, canary)
 

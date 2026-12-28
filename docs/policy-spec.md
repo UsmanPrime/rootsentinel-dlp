@@ -23,6 +23,8 @@ for, so an earlier policy is always judged by its own rules.
 | `rs-policy-v4` | The same as v3, also on every base64 decoded segment of the upload | `threshold`, `block_enabled`, `cdc_threshold` |
 | `rs-policy-v5` | v4 plus Winnowing on the upload and decoded Base64 | v4 parameters and `winnowing_threshold` |
 | `rs-policy-v6` | v5 plus bounded text normalization, whole-input decoding and ZIP inspection | Same as v5 |
+| `rs-policy-v7` | v6 plus nested archives, more encodings, Base64 inside any view, and repaired canary tokens. Off by default | Same as v5 |
+| `rs-policy-v8` | v7 plus comparison of Python source. Off by default | Same as v5 |
 
 `rs-policy-v1` is the evaluation described below as it always was. Its behaviour, its tests and the
 cost of a scan under it are unchanged: the content-defined profile is not computed and its table is not
@@ -234,7 +236,7 @@ submission with either decision enters `ERROR` and cannot release.
 
 Each version stores at most 32,768 distinct SHA-256 digests. The global
 limit of 500,000 also includes retired and superseded versions. Near the
-limit, budget roughly 200–300 MiB for PostgreSQL digest rows and their two
+limit, budget roughly 200 to 300 MiB for PostgreSQL digest rows and their two
 indexes, depending on page fill and version distribution. This planning
 estimate excludes other tables, WAL and backups. Check actual
 `pg_total_relation_size` and available Neon storage before increasing the
@@ -296,3 +298,113 @@ Bootstrap does not select v6. The local activation and rollback verification
 does not change the live policy. The
 [independent evaluation and resource measurements](security-evaluation.md#independent-v6-pilot)
 are scoped to local runs.
+
+## rs-policy-v7 and rs-policy-v8
+
+Both rule sets are off by default. The server offers them only when `ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED` is
+`true`, and an administrator then has to create a policy version that names one. The hosted demo does not set the flag.
+`GET /api/v1/policies/options` tells an administrator which rule sets are on offer. If the flag is removed while one of them
+is active, every scan and release is refused with `ENTERPRISE_POLICY_DISABLED` until the administrator selects v1 to v6. The
+rule sets v1 to v6 behave the same with and without the flag. The database cannot be downgraded below revision 0010 while a
+policy version names v7 or v8.
+
+**Change on 2026-12-27.** V7, v8 and the structured inspection `rs-enterprise-structured-v2` had never been enabled in any
+installation, so no recorded decision depends on them. They were changed in place one last time on that date: the text of
+printed documents, recognized text in pictures, divided canary tokens, source inside other text, the limits and sequences of `rs-python-source-v1`, and
+Base64 pieces in the structured inspection. They are frozen from then on. A later change needs a new rule set or profile.
+
+V7 keeps the v6 decision when it blocks or is indeterminate. After an ALLOW it derives views and judges each one with the
+exact, fixed-block, content-defined and canary rules. The text of a document is judged with the Winnowing rule of v5 as well.
+Matching bytes are never added up across views. The order of the derivation is as follows.
+
+| Content | What happens |
+|---|---|
+| gzip, tar and ZIP, also inside each other | Each member is a view |
+| UTF-16 with or without a byte order mark, CRLF, decomposed accents | The normalized text is a view |
+| A whole view in hexadecimal or Base32, on one line or in lines of any equal length. A UTF-8 byte order mark, blanks around the content or around a line, and lower case Base32 are accepted | The decoded bytes are a view |
+| A whole view in hexadecimal in lines of different lengths, when the first line has 16 to 256 characters | The decoded bytes are a view |
+| A hexadecimal value of at least 48 characters or a Base32 value of at least 39 characters inside other text, for example after a label. It may continue on the next lines, and the padding of Base32 may be missing | The decoded bytes are matched. A value that matches nothing never holds the file. From 256 decoded bytes on, a result that can be opened is a view as well |
+| Base64 of at least 32 characters anywhere in a view | The decoded bytes are matched. If they can be opened, for example an archive or UTF-16 text, they are a view as well |
+| A canary token that is divided by one space, tab or line break, at any place, also inside or directly after `RSC1-` | The repaired token is checked against the registered tokens |
+| The recognized text of a PNG, when a document reader is connected | The same forms as for a PDF are views. The Winnowing rule needs four different fingerprints as elsewhere, but 1,024 matching bytes in place of 2,048, because each wrong letter breaks the fingerprints around it |
+| The text of a PDF, when a document reader is connected | The reader's text and up to four forms of it are views: lines without blanks at their ends, wrapped lines joined to paragraphs, and both with a blank line between paragraphs when the printed text has hardly any |
+| PDF, Word and PNG | Held with `INSPECTION_UNSUPPORTED`, because this server has no document reader |
+| JPEG, GIF, TIFF, WebP, BMP, AVIF and HEIF | Matched by their bytes and allowed. The evidence has an `rs-uninspected-pictures-v1` entry with the number of different pictures in `uninspected_images`, and the interface shows it |
+
+One inspection may use 4 MiB of derived content, a depth of 4, 96 views, 48 MiB of work, 4,096 evidence entries and 4 seconds.
+Reaching a limit gives `INSPECTION_EXHAUSTED`, and nothing is released. Hexadecimal or Base32 text that is damaged, or that can
+be read as both, is held when its lines have the usual length of 16 to 256 characters. Shorter damaged text and text that
+only contains digits is ordinary text. When the content has other characters as well, it is held only if its first line and
+more than half of the content or of the lines look like an encoding, so one hash or long number above ordinary text is allowed.
+
+V8 adds the profile `rs-python-source-v1`. It parses Python 3.12 source without running it and compares sequences of 12 tokens.
+A name that the source itself gives to something, such as a function, a parameter, a variable or an attribute, counts only by its
+place in the sequence, so a copy with other names has the same fingerprints. A string counts by its value, and a comma before
+a closing bracket does not count, because a formatter changes both. A match needs six different fingerprints, 32 tokens,
+45 percent of the tokens and 45 percent of the different fingerprints of the file.
+
+A file whose name ends in `.py` or `.pyw` has to be readable source as a whole, and is held otherwise. Any other text is searched for
+source when it has a line that defines a function or class or imports a name, together with a second kind of source line. It does
+not have to be Python as a whole. The statements in it that can be read are compared as if they stood in a file of their own, also
+when they carry the markup of a web page. Some of them may be indented, but at least one line that defines something or imports a
+name has to start at the left edge. Otherwise the text is not searched for source. The text is held only when at least half of its lines belong to function or class
+definitions that cannot be read, or when it has more source than one comparison may have: 128 KiB, 16,384 tokens or 16,384 parts
+of the syntax tree. An asset is compared only when an administrator has added its source profile with the original bytes. The
+answer to a policy change that selects v8 gives the number of current assets without one in `unindexed_assets`. When the
+number is not zero, the request must repeat it in `confirm_unindexed_assets`; otherwise the server answers 409
+`SOURCE_UNINDEXED_CONFIRMATION_REQUIRED` and keeps the active policy. The public demonstration assets are not counted.
+
+### Known limits of v7 and v8
+
+| Not found or not checked | Reason |
+|---|---|
+| A hexadecimal or Base32 value inside other text whose first line has fewer than 16 characters, that is shorter than the limits above, or whose lines have a prefix such as `>` | It looks like ordinary words and numbers |
+| A protected file, other than a canary, in a Base32 value with letters or digits directly in front of it, or in a hexadecimal value with two or more | The start of the value is not known. A canary is found at every start |
+| A short value that holds UTF-16 text or an archive below 256 bytes | It is matched by its bytes and not opened |
+| One damaged value as the whole file, for example Base32 with a letter in front | Held, not blocked |
+| Hexadecimal as separate byte pairs, such as `de ad be ef`, or with `0x` in front | Not decoded |
+| Base64 shorter than 32 characters, or split by foreign characters | As under v4 |
+| An encoded value whose lines are all indented, for example in a YAML file. This is also true for the Base64 of v4 | A value continues only when the next line starts with one of its characters. Each line is then a value of its own and too short. In the blind test of 27 December 2026 none of 40 such files was blocked. Some were held |
+| Python source inside other text when every line of it is indented | The search for source starts only at a definition or import at the left edge. In the same test 15 of 15 plain texts of this kind were allowed, while 45 of 45 Markdown, HTML and mail texts were blocked |
+| A protected file in Base64 pieces of less than 1,024 decoded bytes, under v4 | v4 adds up whole blocks of 1,024 bytes and content-defined chunks. A shorter piece has no whole block and seldom a whole chunk. From v5 on, Winnowing adds up shorter pieces, but each needs enough text for a fingerprint of 128 bytes |
+| Several Base64 pieces of one protected file inside an archive or another encoding | V7 judges each piece on its own there. The combination per depth of v4 applies to the original upload. The structured inspection puts the pieces of one view together at any depth |
+| Base85, uuencode, quoted-printable, UTF-32, URL encoding, raw zlib or Brotli data, bzip2, xz, 7z and RAR content | Not decoded. Archives of the last four kinds are held |
+| UTF-16 without a byte order mark whose first 128 bytes do not show the pattern of Latin text | The byte order is estimated from the start of the view |
+| A PDF or PNG that has other bytes before its header and no matching file name | A format is recognized by its first bytes or by the file name. Such a PNG is neither held nor counted as a picture |
+| Text that is visible in a picture, on a server without a document reader | Pictures are counted, not read |
+| Text in a PNG that the reader recognizes badly, which is most often the case for ordinary pictures of text | The method accepts a wrong letter here and there. In a set of 60 synthetic pictures where about 8 percent of the words were read wrongly it found only two. Source with indentation and symbols, small or coloured type and photographs are often recognized too badly. A canary with one wrong character is another token. A picture that takes longer than the time limit of the reader is held |
+| Content in the extra fields of a ZIP entry that v6 accepts, such as timestamps | The fields are checked for their kind, not searched |
+| Encrypted content | Held |
+| An ordinary file that is very large or has many members | It can reach a limit and is then held |
+| A short random value that begins like gzip or UTF-16 | Below 256 bytes it is treated as gzip only with a valid header and as UTF-16 only if it decodes |
+| A renamed copy of a program without a source profile, a program in another language, or one that is a small part of a larger file | v8 needs a profile, supports Python only and requires a share of 45 percent of the tokens and of the different fingerprints |
+| A renamed copy of a program that was also rewritten in many places | Each change breaks the sequences of 12 tokens around it. A lower share would match unrelated modules that follow the same pattern |
+| Broken definitions between enough lines of ordinary text | A text that is not declared as source is held only when at least half of its lines are definitions that cannot be read |
+| Printed text whose layout changes the words, such as columns, tables, page headers in the middle of a paragraph, or a different hyphenation | The forms of a printed text only undo spaces, wrapped lines, hyphens at line ends and lost blank lines. Enough unchanged text elsewhere in the file is still found |
+
+### Native content-defined chunking
+
+The content-defined profile has a Python implementation, which is the default, and an optional native one that must give the
+same chunks. Tests compare both on fixed vectors and on random input, and the service compares them on a small sample when it
+starts with the native one. During a scan the server checks only that the cuts of the native module have legal sizes and cover
+the file. A module that returned wrong but legal cuts would not be noticed at run time. The native module must therefore be built from the source in
+`native/cdc` and pass the tests on the machine type that uses it.
+
+### Document reader
+
+The reader for PDF, Word and PNG files runs in an isolated container and is not connected to the gateway. Its rules matter for a
+service that connects it. It accepts a file only when every byte is accounted for.
+
+| Held | Remark |
+|---|---|
+| Content after the last end marker of a PDF, between its objects, or after the end of a compressed stream | Readable comments are reported as text |
+| A PDF with pictures, forms, scripts, attachments, earlier versions, unmapped fonts, or a filter other than Flate, ASCII85 and ASCIIHex | An older file that uses LZW is also held |
+| A PDF page without text on which something is drawn, or a PDF without any text | A page that shows nothing is accepted when another page has text. The blank of an empty paragraph shows nothing |
+| A PNG with bytes after its end, text, camera data, a colour profile or an unknown part | Some screenshot tools add these. Saving the picture again without them helps |
+| A PNG whose palette, histogram or transparency has a wrong size or place, or a palette in a picture that does not use one | Such parts could carry other content. Data can still be hidden in the pixels |
+| A Word file with pictures, objects, macros, linked content, or data in a directory entry | |
+
+The names, attributes and text of the parts that describe a Word file are reported with the additional text. Text recognition
+returns only the words it recognizes, and letters drawn as shapes in a PDF are not text. Readable characters inside a font
+program or a colour profile are reported, but data that is compressed inside one is not opened. The extra fields and
+timestamps of the ZIP container and the eight digit revision numbers of Word are not reported.

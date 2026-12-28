@@ -59,7 +59,7 @@ class CdcChunk:
         return {"offset": self.offset, "length": self.length, "sha256": self.sha256}
 
 
-def cut_points(data) -> list[int]:
+def reference_cut_points(data) -> list[int]:
     """End offsets of the chunks of ``data`` in order; the last one is len(data). Empty input has no chunk.
 
     Per chunk starting at ``start`` with ``n`` bytes left (Algorithm 2 of the 2020 paper):
@@ -102,6 +102,14 @@ def cut_points(data) -> list[int]:
     if start < total:
         cuts.append(total)
     return cuts
+
+
+def cut_points(data) -> list[int]:
+    from .cdc_native import active_backend, cut_points as native_dispatch
+
+    if active_backend.get() == "native":
+        return native_dispatch(data if type(data) is bytes else bytes(data), backend="native")
+    return reference_cut_points(data)
 
 
 def cdc_chunks(data: bytes) -> tuple[CdcChunk, ...]:

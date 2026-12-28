@@ -136,14 +136,15 @@ date, on a date more than 30 days ahead, on a `# nosec` comment that has no entr
 rule ID. A review date that has passed only prints a warning. A date on the calendar never turns a green build
 red, because that would be a failure with no code change behind it.
 
-Current entries and why they exist:
+Current entries and why they exist. All of them were tested with the scanners and renewed on 27 December 2026. The entry for the
+Trivy check DS026 (no `HEALTHCHECK`) was removed on that date, because the check has the level LOW and CI looks at HIGH and
+CRITICAL only.
 
 | Tool | Entry | Reason |
 |---|---|---|
 | bandit | `scripts/demo_agent.py` B310, two `# nosec B310` comments (lines that call `urlopen`) | `urlopen` is called only with the loopback URL of the disposable demo gateway that the script starts itself |
 | Trivy | DS002 | The entrypoint prepares private service directories and installs provisioned secret files. It runs migrations and the server as uid 10001, which the container job checks |
-| Trivy | DS031 | `ROOTSENTINEL_AUDIT_KEY_FILE` is a file path, not key material |
-| Trivy | DS026 | The operator configures the hosted `/health` probe after provisioning the exact public origin |
+| Trivy | DS031 | `ROOTSENTINEL_AUDIT_KEY_FILE` and `ROOTSENTINEL_TRANSPARENCY_KEY_FILE` are file paths, not key material |
 | gitleaks | the synthetic canary token and its stored hash, in five named files | They are public test data (see [canary tokens](canary-tokens.md)). The allowlist needs both the exact path and the exact value to match, so a different secret in the same file is still reported |
 | gitleaks | `docs/evidence/phase-01-final-checks.json` line 204 and commit c552b21 line 199 | A file digest under a JSON key that contains the word tokens |
 | gitleaks | commit 7c45c97, `README.md`, line 14 of the diff hunk | A documentation path, not a credential |

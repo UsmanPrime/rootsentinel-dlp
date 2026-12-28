@@ -2,7 +2,7 @@
 
 ## Rehearse v6 locally and verify receipts
 
-1. Verify the release commit and that database migration `0009` has applied.
+1. Verify the release commit and that database migration `0032` has applied.
    Inspect each current protected version for complete Winnowing evidence.
 2. For each incomplete version, backfill from the original file through
    Protected Assets. Confirm the version and digest match. Keep the existing
@@ -59,25 +59,30 @@ if the hosted service is slow. Retain the dates on historical timings.
 Expected values: about 72 h of Render time in November and about 480 h in December; Neon use that grows only on days when
 someone signs in.
 
-## No deploys during the window
+## Deploys
 
 Every push to `main` deploys, restarts the service, loses the audit checkpoints and turns an in-flight transfer into
-`DELIVERY_UNKNOWN`. From 29 November to 20 December `main` does not move, except for an urgent fix. An urgent fix goes through
-the full checks first, and the smoke test runs after the deploy. Finished work waits on the `integration` branch.
+`DELIVERY_UNKNOWN`. Do not push to `main` while somebody uses the site. A change goes through the full checks first, and the
+smoke test runs after the deploy.
 
 ## Before a deploy that carries a migration
 
 Migrations run at container start, before the bootstrap and the server (`docker/entrypoint.sh`). Before the deploy that
-moves `main` to a commit with a new migration (0007 and 0008 in the freeze deploy):
+moves `main` to a commit with a new migration (the first merge of the enterprise code brings `0010` to `0032`):
 
-1. In the Neon console, create a branch of the production branch. A branch is a snapshot of the data at that moment, and it
-   costs nothing while it is idle. Name it after the migration, for example `before-0007`. Do not delete it until the
+1. Check that the database role of the site has `BYPASSRLS`, as in
+   [deployment](deployment.md#before-a-deploy-that-changes-the-database). Without it the upgrade from `0009` stops.
+2. In the Neon console, create a branch of the production branch. A branch is a snapshot of the data at that moment, and it
+   costs nothing while it is idle. Name it after the migration, for example `before-0032`. Do not delete it until the
    deploy is verified.
-2. Deploy. A migration that raises stops the container with a non-zero exit status, so the new deploy never goes live and
+3. Deploy. A migration that raises stops the container with a non-zero exit status, so the new deploy never goes live and
    the previous version keeps serving. Migration 0007 raises, naming the event sequence number, when an audit payload cannot
    be read or a stored actor column disagrees with its payload. Do not edit audit rows to get past it. Restore from the
    snapshot branch only if the database itself has to be put back.
-3. Continue with the checks below.
+4. Continue with the checks below.
+
+After a successful upgrade, the way back is the database first, then the code. A code rollback alone does not start. See
+[rollback](deployment.md#rollback-and-shutdown).
 
 ## Verify every deploy
 
@@ -99,7 +104,7 @@ live. Secret files and the environment variables below are different settings, s
 ## Visitor mode
 
 Visitor mode lets a grader enter without an account and scan synthetic fixtures only. It is off unless
-`ROOTSENTINEL_VISITOR_MODE_ENABLED` is exactly `true`. `/health` reports `visitor_mode` and `visitor_upload_bytes`.
+`ROOTSENTINEL_VISITOR_MODE_ENABLED` is `true`. `/health` reports `visitor_mode` and `visitor_upload_bytes`.
 
 | Variable | Default | Allowed range | Limits |
 |---|---|---|---|

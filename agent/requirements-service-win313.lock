@@ -1,0 +1,2 @@
+# Native Windows x64 SCM dependency. Managed pickup uses cryptography from the existing approved runtime.
+pywin32==311 --hash=sha256:718a38f7e5b058e76aee1c56ddd06908116d35147e133427e59a3983f703a20d

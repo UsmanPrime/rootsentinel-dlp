@@ -1,10 +1,39 @@
 """Retained, generated-name snapshots. Nothing is exposed as static content."""
+from dataclasses import dataclass
+from hashlib import sha256
+from hmac import compare_digest
 import re
+from typing import Protocol
 from uuid import UUID
 
 from .crypto import MAX_FILE_SIZE
 from .errors import DomainError
 from .private_files import private_directory, read_private, sync_directory, write_exclusive
+
+
+@dataclass(frozen=True)
+class SnapshotRef:
+    id: str
+    size: int
+    sha256: str
+
+    def __post_init__(self):
+        if (not isinstance(self.id, str) or str(UUID(self.id)) != self.id or type(self.size) is not int
+                or not 0 <= self.size <= MAX_FILE_SIZE or not re.fullmatch(r"[a-f0-9]{64}", self.sha256)):
+            raise ValueError("Invalid immutable snapshot reference")
+
+    def verify(self, data: bytes) -> bytes:
+        if type(data) is not bytes or len(data) != self.size or not compare_digest(sha256(data).hexdigest(), self.sha256):
+            raise DomainError("SNAPSHOT_INTEGRITY_FAILURE", 503)
+        return data
+
+
+class RetainedSnapshots(Protocol):
+    def save(self, snapshot) -> None: ...
+    def capture(self, identifier: str) -> bytes: ...
+    def remove(self, identifier: str) -> None: ...
+    def pending(self) -> bool: ...
+    def candidates(self, limit: int = 100) -> list[tuple[str, float]]: ...
 
 
 class SnapshotStore:

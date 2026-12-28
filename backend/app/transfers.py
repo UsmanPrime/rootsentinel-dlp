@@ -9,16 +9,19 @@ from sqlalchemy import select, func
 
 from . import winnowing_eval
 from .audit import AuditService, KeyRing
-from .transparency import SigningKeys
+from .checkpoint_trust import ExternalSigningProvider, ReleaseTrust
+from .transparency import SigningKeys, head_view
+from .crypto.transparency import event_leaf, leaf_hash
 from .db import now
 from .errors import DomainError
-from .gateway_models import AuditEvent, Incident, ReleaseAttempt, Transfer
+from .gateway_models import AuditEvent, Incident, ReleaseAttempt, Transfer, TransparencyHead
 from .gateway_schemas import TransferView
 from .incidents import create_incident
-from .models import SessionRecord, User
+from .models import PolicyVersion, SessionRecord, User
+from .policy import ENTERPRISE_RULE_SETS
 from .registry import bound_lock_wait, is_lock_timeout, lock_state
 from .scans import get_scan, needs_winnowing, predecode, run_scan
-from .snapshots import SnapshotStore
+from .snapshots import RetainedSnapshots, SnapshotRef, SnapshotStore
 from .synthetic import require_consistent_seeds
 
 TRANSITIONS = {
@@ -35,11 +38,23 @@ def transition(transfer, target, reason):
 
 
 class Gateway:
-    def __init__(self, database, settings):
+    def __init__(self, database, settings, *, snapshot_store: RetainedSnapshots | None = None,
+                 signing_provider: ExternalSigningProvider | None = None, release_trust: ReleaseTrust | None = None,
+                 document_extractor=None):
         self.db, self.settings = database, settings
-        self.store = SnapshotStore(settings.paths.runtime / "retained")
-        self.audit = AuditService(KeyRing.load(settings.audit_key_file), settings.checkpoint_root,
-                                  SigningKeys.load(settings.transparency_key_file))
+        if document_extractor is not None and not (settings.enterprise_detection_enabled and settings.independent_release_required):
+            raise ValueError("Document parsing requires explicit enterprise inspection and witnessed release")
+        self.document_extractor = document_extractor
+        if settings.independent_release_required:
+            if not isinstance(signing_provider, ExternalSigningProvider) or not isinstance(release_trust, ReleaseTrust):
+                raise ValueError("Independent release requires an external signer and a pinned witness")
+            signing = signing_provider
+            self.release_trust = release_trust
+        else:
+            signing = SigningKeys.load(settings.transparency_key_file)
+            self.release_trust = None
+        self.store = snapshot_store if snapshot_store is not None else SnapshotStore(settings.paths.runtime / "retained")
+        self.audit = AuditService(KeyRing.load(settings.audit_key_file), settings.checkpoint_root, signing)
         # The earliest expires_at among ALLOWED transfers, or None when there is none. Held in memory so that
         # maintenance can decide without a database call whether anything is due. It may be earlier than the
         # truth (a released transfer leaves its time behind: one extra pass), never later: every writer holds
@@ -82,7 +97,7 @@ class Gateway:
 
     def submit(self, actor, filename, snapshot, idempotency_key):
         actor.require("ADMIN", "ANALYST", "EMPLOYEE", "VISITOR")
-        digest = sha256(snapshot.data).hexdigest()
+        digest = snapshot.file_sha256 or sha256(snapshot.data).hexdigest()
         created = False
         try:
             with self.db.transaction() as s:
@@ -90,7 +105,9 @@ class Gateway:
                 lock_state(s)
                 previous = s.scalar(select(Transfer).where(Transfer.actor_id == actor.id, Transfer.idempotency_key == idempotency_key))
                 if previous:
-                    if previous.filename != filename or previous.file_sha256 != digest or previous.file_size != len(snapshot.data):
+                    actual_digest = sha256(snapshot.data).hexdigest() if snapshot.file_sha256 is not None else digest
+                    if (actual_digest != digest or previous.filename != filename or previous.file_sha256 != digest
+                            or previous.file_size != len(snapshot.data)):
                         raise DomainError("IDEMPOTENCY_CONFLICT", 409)
                     return self.view(s, actor, previous.id)
                 if actor.role == "VISITOR":
@@ -101,7 +118,7 @@ class Gateway:
                     raise DomainError("PENDING_TRANSFER_CAPACITY", 429)
                 self.audit.keys.key(self.audit.keys.active_id)
                 self.audit.checkpoint()  # required independent storage available
-                self.audit.log.signing.seed()  # a release needs a signed tree head; refuse before storing anything
+                self.audit.log.signing.require()  # a release needs a signed tree head; refuse before storing anything
                 self.store.save(snapshot)
                 created = True
                 t = Transfer(actor_id=actor.id, idempotency_key=idempotency_key, filename=filename,
@@ -149,7 +166,12 @@ class Gateway:
             t = self.owned(s, actor, identifier)
             if t.state != "SCANNING":
                 raise DomainError("TRANSFER_TRANSITION_DENIED", 409)
-            scan = run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared)
+            scan = run_scan(s, actor, filename, snapshot, decoded=decoded, winnowing=prepared,
+                            enterprise_enabled=self.settings.enterprise_detection_enabled,
+                            document_extractor=self.document_extractor)
+            if (scan.detection.manifest.file_size != t.file_size
+                    or not hmac.compare_digest(scan.detection.manifest.file_sha256, t.file_sha256)):
+                raise DomainError("SNAPSHOT_INTEGRITY_FAILURE", 503)
             t.scan_id = scan.id
             target = {"ALLOW": "ALLOWED", "BLOCK": "BLOCKED"}.get(scan.decision.outcome, "ERROR")
             transition(t, target, scan.decision.reason)
@@ -160,7 +182,7 @@ class Gateway:
                 digest=t.file_sha256, size=t.file_size, state=target,
                 expires=t.expires_at.isoformat(timespec="microseconds").replace("+00:00", "Z"))
             if scan.decision.reason == "CANARY_TOKEN_MATCHED" or scan.decision.reason.startswith(
-                    ("NORMALIZED_", "NORMALIZATION_", "DECODED_", "DECODING_", "ZIP_")):
+                    ("NORMALIZED_", "NORMALIZATION_", "DECODED_", "DECODING_", "ZIP_", "INSPECTION_", "SOURCE_", "DOCUMENT_")):
                 # The chained event records the decision reason. Match identifiers stay in the scan evidence.
                 details["reason"] = scan.decision.reason
             self.audit.append(s, "DECISION_" + target if target != "ERROR" else "TRANSFER_ERROR", actor.id, t.id, **details)
@@ -168,21 +190,47 @@ class Gateway:
                 create_incident(s, t, scan, self.audit)
             return self.view(s, actor, identifier), target
 
-    def release(self, actor, identifier):
-        failure, data, snapshot_id = None, None, None
+    @staticmethod
+    def _require_session(s, actor):
+        # Lock user before session, matching password-reset/revocation write order.
+        # PostgreSQL row locks serialize revocation with acquisition; SQLite's
+        # registry UPDATE already holds the writer lock for this transaction.
+        user = s.scalar(select(User).where(User.id == actor.id).with_for_update())
+        session = s.scalar(select(SessionRecord).where(SessionRecord.id == actor.session_id).with_for_update())
+        if not session or session.user_id != actor.id or session.revoked_at or session.expires_at <= now() or not user or not user.enabled:
+            raise DomainError("AUTHENTICATION_REQUIRED", 401)
+
+    def _covering(self, sequence, size):
+        """The stored later head with its proofs for the event at ``sequence``, or None when it is not stored."""
+        with self.db.transaction() as s:
+            events = self.audit.synced(s).sequence
+            row = s.get(TransparencyHead, size)
+            if row is None or size > events:
+                return None
+            log = self.audit.log
+            proofs = log.consistency(sequence, size)["path"], log.inclusion(sequence - 1, size)["path"]
+            return (head_view(row), *([bytes.fromhex(node) for node in proof] for proof in proofs))
+
+    def _recheck_started(self, actor, identifier):
+        """The witness wait holds no lock, so what made the consumed transfer eligible is checked again."""
         with self.db.transaction() as s:
             state = lock_state(s)
             t = self.owned(s, actor, identifier, release=True)
-            # Lock user before session, matching password-reset/revocation write order.
-            # PostgreSQL row locks serialize revocation with acquisition; SQLite's
-            # registry UPDATE already holds the writer lock for this transaction.
-            user = s.scalar(select(User).where(User.id == actor.id).with_for_update())
-            session = s.scalar(select(SessionRecord).where(SessionRecord.id == actor.session_id).with_for_update())
-            if not session or session.user_id != actor.id or session.revoked_at or session.expires_at <= now() or not user or not user.enabled:
-                raise DomainError("AUTHENTICATION_REQUIRED", 401)
+            self._require_session(s, actor)
+            scan = get_scan(s, actor, t.scan_id)
+            if (t.state != "RELEASE_STARTED" or t.expires_at <= now() or scan.decision.outcome != "ALLOW"
+                    or state.revision != scan.detection.registry_revision or state.policy_id != scan.policy_id):
+                raise DomainError("TRANSFER_STALE", 409)
+
+    def release(self, actor, identifier):
+        failure, data, snapshot_id, committed_head, leaf = None, None, None, None, None
+        with self.db.transaction() as s:
+            state = lock_state(s)
+            t = self.owned(s, actor, identifier, release=True)
+            self._require_session(s, actor)
             # The signing key must be present, and the stored chain must agree with the latest signed tree head
             # and the tree in memory. Only the events after that head are read again (docs/audit-spec.md).
-            self.audit.log.signing.seed()
+            self.audit.log.signing.require()
             self.audit.verify_tail(s)
             self.audit.append(s, "RELEASE_ATTEMPT", actor.id, t.id)
             if t.state != "ALLOWED":
@@ -198,6 +246,10 @@ class Gateway:
                 elif state.revision != scan.detection.registry_revision or state.policy_id != scan.policy_id:
                     transition(t, "STALE", "REVISIONS_CHANGED")
                     failure = DomainError("TRANSFER_STALE", 409)
+                elif (not self.settings.enterprise_detection_enabled
+                      and s.get(PolicyVersion, state.policy_id).rule_set in ENTERPRISE_RULE_SETS):
+                    transition(t, "ERROR", "ENTERPRISE_POLICY_DISABLED")
+                    failure = DomainError("TRANSFER_NOT_ALLOWED", 409)
                 else:
                     try:
                         # Bind persisted decision metadata to a verified audit event.
@@ -207,10 +259,11 @@ class Gateway:
                             "digest": t.file_sha256, "size": t.file_size, "state": "ALLOWED", "expires": t.expires_at.isoformat(timespec="microseconds").replace("+00:00", "Z")}
                         if len(decisions) != 1 or decisions[0]["details"] != expected or decisions[0]["actor_id"] != actor.id:
                             raise DomainError("DECISION_INTEGRITY_FAILURE", 503)
-                        data = self.store.capture(t.snapshot_id)
                         m = scan.detection.manifest
-                        if len(data) != t.file_size or len(data) != m.file_size or not hmac.compare_digest(sha256(data).hexdigest(), t.file_sha256) or not hmac.compare_digest(t.file_sha256, m.file_sha256):
+                        if t.file_size != m.file_size or not hmac.compare_digest(t.file_sha256, m.file_sha256):
                             raise DomainError("SNAPSHOT_INTEGRITY_FAILURE", 503)
+                        reference = SnapshotRef(t.snapshot_id, t.file_size, t.file_sha256)
+                        data = reference.verify(self.store.capture(reference.id))
                     except (OSError, ValueError, DomainError):
                         data = None
                         transition(t, "ERROR", "SNAPSHOT_OR_DECISION_INVALID")
@@ -222,8 +275,10 @@ class Gateway:
                 s.add(ReleaseAttempt(transfer_id=t.id, actor_id=actor.id, outcome="RELEASE_STARTED"))
                 started = self.audit.append(s, "RELEASE_STARTED", actor.id, t.id, digest=t.file_sha256, size=t.file_size)
                 # No delivery without a signed and verified tree head that covers the release event itself.
-                if self.audit.sign_head(s)["tree_size"] != started.sequence:
+                committed_head = self.audit.sign_head(s)
+                if committed_head["tree_size"] != started.sequence:
                     raise DomainError("TREE_HEAD_INVALID", 503)
+                leaf = leaf_hash(event_leaf(started.canonical, started.mac))
             snapshot_id = t.snapshot_id if t.state != "SCANNING" else None
         # The verified immutable buffer is independent of subsequent path changes.
         if snapshot_id:
@@ -236,6 +291,16 @@ class Gateway:
         except Exception:
             self.finish(identifier, False)
             raise DomainError("CHECKPOINT_PERSISTENCE_FAILED", 503) from None
+        if self.release_trust is not None:
+            try:
+                self.release_trust.require_ack(committed_head, lambda first, second: [
+                    bytes.fromhex(value) for value in self.audit.log.consistency(first, second)["path"]],
+                    leaf=leaf, public_key=self.audit.log.signing.public_key,
+                    covering=lambda size: self._covering(committed_head["tree_size"], size))
+                self._recheck_started(actor, identifier)
+            except Exception:
+                self.finish(identifier, False)
+                raise
         return data
 
     def finish(self, identifier, completed):

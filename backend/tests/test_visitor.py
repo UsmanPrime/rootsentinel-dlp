@@ -314,12 +314,13 @@ def test_sign_out_revokes_the_session_and_is_audited(env):
 PUBLIC_ROUTES = {("GET", "/health"), ("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/visitor")}
 DENIED_TO_VISITORS = {
     ("POST", "/api/v1/assets/{asset_id}/profiles"),
+    ("POST", "/api/v1/assets/{asset_id}/profiles/python"),
     ("GET", "/api/v1/assets"), ("POST", "/api/v1/assets"), ("POST", "/api/v1/assets/{asset_id}/versions"),
     ("GET", "/api/v1/assets/{asset_id}"), ("GET", "/api/v1/assets/{asset_id}/versions"),
     ("GET", "/api/v1/assets/{asset_id}/versions/{version_id}"), ("POST", "/api/v1/assets/{asset_id}/retire"),
     ("GET", "/api/v1/assets/{asset_id}/versions/{version_id}/proofs/{index}"),
     ("GET", "/api/v1/assets/{asset_id}/versions/{version_id}/tree"), ("POST", "/api/v1/integrity/verify"),
-    ("GET", "/api/v1/policies/history"), ("POST", "/api/v1/policies"),
+    ("GET", "/api/v1/policies/history"), ("GET", "/api/v1/policies/options"), ("POST", "/api/v1/policies"),
     ("GET", "/api/v1/incidents"), ("GET", "/api/v1/incidents/{identifier}"), ("PATCH", "/api/v1/incidents/{identifier}"),
     ("GET", "/api/v1/exports/incidents/{identifier}"), ("GET", "/api/v1/audit/events"), ("POST", "/api/v1/audit/verify"),
     ("POST", "/api/v1/audit/export"),

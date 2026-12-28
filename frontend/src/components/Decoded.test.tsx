@@ -11,6 +11,7 @@ import {
   FIXED_PROFILE,
   omittedDecoded,
   profileEvidence,
+  uninspectedPictures,
   VerdictExplanation,
 } from "./Verdict";
 import type { ProfileEvidence, ScanView } from "../lib/contracts";
@@ -233,6 +234,35 @@ describe("evidence found inside base64 (rs-policy-v4)", () => {
       expect(screen.getByText(/Fixed-block matches/)).toBeTruthy(),
     );
     expect(document.body.textContent ?? "").not.toContain("base64");
+  });
+  it("says how many pictures were not inspected, in the evidence and in the decision", async () => {
+    const pictures: ProfileEvidence = {
+      profile_id: "rs-uninspected-pictures-v1",
+      chunk_count: 0,
+      matches: [],
+      uninspected_images: 2,
+    };
+    const counted = scan([pictures], "NO_QUALIFYING_MATCH");
+    expect(uninspectedPictures(counted)).toBe(2);
+    expect(uninspectedPictures(scan([]))).toBe(0);
+    expect(profileEvidence(counted)).toEqual(profileEvidence(scan([])));
+    for (const view of [
+      <Ready key="evidence">
+        <Evidence scan={counted} />
+      </Ready>,
+      <VerdictExplanation key="verdict" scan={counted} privileged />,
+    ]) {
+      serve();
+      render(
+        <SessionProvider>
+          <MemoryRouter>{view}</MemoryRouter>
+        </SessionProvider>,
+      );
+      await waitFor(() =>
+        expect(screen.getByText(/2 pictures were not inspected/)).toBeTruthy(),
+      );
+      cleanup();
+    }
   });
   it("hides asset identity from an employee but keeps the span", async () => {
     serve("EMPLOYEE");

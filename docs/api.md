@@ -357,6 +357,14 @@ V6 adds a `transform` object on evidence for matched views, with ordered
 receipt and release remain tied to the uploaded bytes. A recognized
 unsupported ZIP yields an indeterminate verdict and prevents release.
 
+When the server offers them, the endpoint also accepts `rs-policy-v7` and `rs-policy-v8`. `GET /api/v1/policies/options`
+(administrators) returns the `rule_sets` on offer and `unindexed_assets`, the number of current assets that v8 cannot compare
+as source, or null when v8 is not on offer. A request that selects v8 while that number is not zero must repeat it in
+`confirm_unindexed_assets`; otherwise the answer is a 409 `SOURCE_UNINDEXED_CONFIRMATION_REQUIRED`. The answer to a change
+that selects v8 contains `unindexed_assets`. Evidence under these rule sets can have a `view` object, which names the
+derived content that matched, and an entry with `uninspected_images`, the number of pictures that were compared by their
+bytes only. See the [limits](policy-spec.md#known-limits-of-v7-and-v8).
+
 Winnowing scan evidence uses `profile_id: "rs-winnowing-v1"` and adds
 `distinct_fingerprints` to its version matches. Coverage and intervals
 describe destination bytes. For this profile, `chunk_count` is the number
