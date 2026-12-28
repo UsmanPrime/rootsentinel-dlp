@@ -2,7 +2,8 @@
 
 The [final application CI run](https://github.com/UsmanPrime/rootsentinel-dlp/actions/runs/46238036583)
 passed all nine jobs for release `63800af21406e1fc05f053d04a26dd87b8635ecd`.
-The [README testing section](../../README.md#testing) summarizes final CI and live deployment verification.
+The [README testing section](../../README.md#testing) summarizes final CI.
+These records describe the academic release. They do not describe the present code on `main`.
 The earlier records below provide reproducible measurements and checkpoint evidence. Their counts reflect the
 versions recorded at the time. File inventories describe their original snapshots.
 

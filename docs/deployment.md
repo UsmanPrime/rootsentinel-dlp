@@ -310,6 +310,38 @@ Only fake user names are sent; no real password is used. Open `$U/health` first 
   well before the demo, wait for the deploy to finish, and run the smoke test afterwards.
 * A push to `main` therefore deploys the demo by itself once checks are green: treat every push to `main` as a deploy.
 
+### Before a deploy that changes the database
+
+The container runs `alembic upgrade head` before it starts the server. On PostgreSQL all migrations of one start run in one
+transaction. If one fails, the database stays as it was, the container exits and Render keeps the earlier version.
+
+The first deploy of the merged code moves the database from revision `0009` to `0032`. Do these steps before it, and steps 2
+and 3 before every later deploy with a new migration.
+
+1. **Check `BYPASSRLS`.** Some migrations switch row security off for their transaction (`SET LOCAL row_security = off`).
+   PostgreSQL then refuses their queries on tenant tables unless the role can bypass row security. Without that right the
+   upgrade stops at migration `0030` with `query would be affected by row-level security policy`. In the Neon SQL Editor, on
+   the production branch, run:
+
+   ```sql
+   SELECT rolname, rolbypassrls FROM pg_roles;
+   ```
+
+   Find the role whose name is the user name inside `ROOTSENTINEL_DATABASE_URL`. Do not copy that setting anywhere. The value
+   must be `true`. **If it is `false`, do not deploy.**
+2. **Make a backup branch in Neon.** Ask people not to use the site from now on, because later changes are lost if you go
+   back. Open Branches, create a branch of the production branch with its current data and name it after the new revision,
+   for example `before-0032`. Check that it is there. Keep it for at least a week. The restore history of the free plan is
+   only six hours.
+3. **Write down** the commit that `/health` reports and the rule set on the Policies page.
+4. **Keep a way back in Render.** Render's documentation says that a free service keeps a build for seven days after it is
+   created, unless the build is live, and that a deploy without its build cannot be rolled back to. If the live build is older,
+   choose Manual Deploy, then Deploy latest commit, while `main` still holds the present version. This gives it a new build.
+   This was not tried here.
+
+After the deploy, check that `/health` reports the new commit, that the audit verification passes and that the rule set is the
+one you wrote down. A file that was approved before the restart must be sent again.
+
 ### Day of the demo
 
 Use a presenter-initiated `/health` request before the session to allow for
@@ -386,9 +418,29 @@ leaves negligible headroom against the prior 15 s target and does not establish 
 
 ### Rollback and shutdown
 
-Render can roll back to its two most recent earlier deploys (per Render's free-tier page). No migration is added by this phase, so a
-code rollback needs no schema change. To stop access immediately, suspend the service in the dashboard, or disable accounts and
-redeploy. Neon's free plan keeps six hours of restore history; a restore also invalidates the audit anchor, see above.
+Render can roll back to its two most recent earlier deploys (per Render's free-tier page), and only while it keeps their build
+(seven days on a free service, see above). A saved setting can add a deploy, so an earlier version can drop out of that list.
+To stop access immediately, suspend the service in the dashboard, or disable accounts and redeploy.
+
+**After a migration, a code rollback alone does not work.** The earlier image does not know the newer revision. Its migration
+step fails with `Can't locate revision identified by` and the container exits. **Put the database back first, then the code.**
+Do this only if the new version is really broken, because everything written since the backup is lost.
+
+1. Close the site in your browser, so that you do not wake it.
+2. In Neon restore the production branch from the backup branch (for example `before-0032`). Neon keeps the replaced state as
+   another branch.
+3. Directly after that, in Render open Events, find the last deploy of the earlier commit and choose Rollback. If the new
+   version restarts before this, it upgrades the database again. Then repeat steps 2 and 3.
+4. Check that `/health` reports the earlier commit. Then sign in and verify the audit integrity.
+5. Render turns automatic deploys off after a rollback in the dashboard. Leave them off until `main` is repaired with a pull
+   request that reverts the change.
+
+If Render does not offer the rollback, the way back is a pull request that reverts the merge. Merge it once its checks pass.
+Its first deploy fails on the newer database, and the new version keeps serving. Then restore the database as in step 2 and at
+once choose Manual Deploy, then Deploy latest commit. If the new version restarts before that deploy is live, restore again.
+
+Neon's free plan keeps six hours of restore history. A database that goes back in time also affects the audit anchor, see
+[audit integrity](#audit-integrity-on-a-hosted-free-tier).
 
 ### Limitations
 

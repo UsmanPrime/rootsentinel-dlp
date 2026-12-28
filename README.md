@@ -4,7 +4,7 @@
 
 RootSentinel DLP checks files before they leave a controlled gateway. It compares each file with a list of protected files. A file that contains protected content is stopped. A file that passes can be released once, and every step is recorded.
 
-[Live application](https://rootsentinel-dlp.onrender.com/) | [Technical report](docs/academic/RootSentinel_DLP_Technical_Report.pdf) | [Results and limits](docs/enterprise/RESULTS.md) | [Threat model](docs/threat-model.md)
+[Live application](https://rootsentinel-dlp.onrender.com/) | [Technical report of the academic release](docs/academic/RootSentinel_DLP_Technical_Report.pdf) | [Results and limits](docs/enterprise/RESULTS.md) | [Threat model](docs/threat-model.md)
 
 [![CI](https://github.com/UsmanPrime/rootsentinel-dlp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/UsmanPrime/rootsentinel-dlp/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13-3776ab)](backend/requirements.lock)
@@ -12,21 +12,20 @@ RootSentinel DLP checks files before they leave a controlled gateway. It compare
 
 ![RootSentinel security overview](docs/screenshots/overview-1440.png)
 
-## Two versions
+## What runs where
 
-This repository has two versions. They share the detection core and are kept apart.
+The `main` branch holds one product. It has a gateway, and further services for organizations with several users. The academic release was the first version, a course project for CS-3002 Information Security. The organization services were added later.
 
-| | Academic release | Enterprise version |
+| | Gateway | Organization services |
 |---|---|---|
-| Purpose | Course project for CS-3002 Information Security | Later work for organizations with several users and services |
-| Branch | `main` | `enterprise/integration` |
-| Where it runs | **The live site runs this version** | It is not deployed anywhere |
-| Rule sets | `rs-policy-v1` to `rs-policy-v6` | Adds `rs-policy-v7`, `rs-policy-v8` and `rs-enterprise-structured-v2`. All three are off by default |
+| In `main` | Yes | Yes |
+| On the live site | **Runs, with rule set `rs-policy-v4`** | Not deployed |
 | Users | One workspace with accounts and synthetic visitors | Separate organizations with an external sign in |
+| Rule sets | `rs-policy-v1` to `rs-policy-v8`. V7 and v8 are off by default | Their own inspection profiles. `rs-enterprise-structured-v2` is off by default |
 | Release | Single use, with a signed audit log | Also needs an answer from an independent witness |
-| Status | Released as the course project | Tested on one computer and in CI. See [status](docs/enterprise/STATE.md) |
+| Status | Live demo | Tested on one computer and in CI. See [status](docs/enterprise/STATE.md) |
 
-Enterprise code never goes to `main`, so it cannot reach the live site by accident.
+A merge to `main` deploys the live site after the checks pass. Rule sets v7 and v8 cannot be selected unless the setting `ROOTSENTINEL_ENTERPRISE_DETECTION_ENABLED` is on. It is off by default. The [health page](https://rootsentinel-dlp.onrender.com/health) shows the commit that is running.
 
 ## The problem
 
@@ -45,7 +44,7 @@ A second problem comes after the check. If the file can change between the check
 
 ### System overview
 
-The dashed parts exist only in the enterprise version.
+The dashed parts are in the repository, but the live site does not run them.
 
 ```mermaid
 flowchart TB
@@ -78,7 +77,7 @@ sequenceDiagram
   participant G as Gateway
   participant D as Detection
   participant L as Audit log
-  participant W as Witness (enterprise)
+  participant W as Witness (not on the live site)
   U->>G: Upload the file
   G->>G: Check the session and the size, keep a fixed copy
   G->>D: Compare with the protected fingerprints
@@ -96,7 +95,7 @@ sequenceDiagram
     U->>G: Ask for the release
     G->>G: Check owner, time, rules and copy again
     G->>L: Record the start of the release and use it up
-    opt Enterprise version
+    opt With a witness
       G->>W: Send the signed state of the log
       W-->>G: Confirm it
     end
@@ -106,7 +105,7 @@ sequenceDiagram
 
 ### Two person approval
 
-This belongs to the enterprise version. One administrator cannot switch release on or off alone.
+This belongs to the organization services, which are not deployed. One administrator cannot switch release on or off alone.
 
 ```mermaid
 sequenceDiagram
@@ -168,11 +167,11 @@ flowchart TB
   R -->|"allowed bytes"| N
 ```
 
-The document reader, the witness and the identity provider belong to the enterprise version. Whoever controls the server and its keys is trusted. The witness makes later changes of the log visible, but it cannot show an action that was never recorded.
+The live site does not use the document reader, the witness or an identity provider. Whoever controls the server and its keys is trusted. The witness makes later changes of the log visible, but it cannot show an action that was never recorded.
 
 ## Features
 
-### Academic release
+### Gateway
 
 * **Exact and partial copies.** SHA-256 of the whole file and of each block of 1 KiB, and chunks that follow the content (FastCDC). See the [detection spec](docs/detection-spec.md).
 * **Excerpts.** Rule set v5 adds Winnowing, which finds passages that the block methods miss.
@@ -184,7 +183,9 @@ The document reader, the witness and the identity provider belong to the enterpr
 * **Staging agent.** It watches one folder and continues safely after a crash. See the [staging spec](docs/staging-spec.md).
 * **Workspace.** Incidents, evidence, receipts, live events, an export for other tools and a [visitor mode](docs/visitor-mode.md) with synthetic files.
 
-### Enterprise version
+### Later additions
+
+These are in `main`. The live site does not use them.
 
 * **Rule sets v7 and v8.** Archives inside archives, more encodings, divided canary tokens and renamed Python source.
 * **Document reader.** Text from Word, PDF and PNG files, read in a container without network access.
@@ -247,7 +248,7 @@ Pop-Location
 
 To use the workspace in a browser, follow [local operation](docs/deployment.md). It explains the settings, the keys and the first account. The [developer guide](docs/developer-guide.md) has more about the tools.
 
-**Enterprise version.** Its rule sets, services and images are not needed for the steps above. They need PostgreSQL 17, a private configuration outside the repository and images that are named by digest. Start with [operations](docs/enterprise/OPERATIONS.md).
+**Organization services.** They are not needed for the steps above. They need PostgreSQL 17, a private configuration outside the repository and images that are named by digest. Start with [operations](docs/enterprise/OPERATIONS.md).
 
 ## Testing
 
@@ -262,9 +263,9 @@ The [CI run of the final release](https://github.com/UsmanPrime/rootsentinel-dlp
 | Staging agent | 107 passed, 2 skipped in each of three jobs |
 | Frontend | 104 passed |
 
-The [first evaluation](docs/security-evaluation.md) used 79 synthetic cases, and a separate pilot used 24. In the pilot v4 and v5 blocked 8 of 18 protected files each, and v6 blocked 18 of 18. The last recorded check of the live site was on 4 December 2026. It did not verify which rule set was active there.
+The [first evaluation](docs/security-evaluation.md) used 79 synthetic cases, and a separate pilot used 24. In the pilot v4 and v5 blocked 8 of 18 protected files each, and v6 blocked 18 of 18. The [health page](https://rootsentinel-dlp.onrender.com/health) of the live site shows the commit that is running.
 
-### Enterprise version
+### Later work
 
 | Tests | Date | Result |
 |---|---|---|
@@ -301,7 +302,7 @@ The files are synthetic and come from one generator, so real files can give othe
 * **Ordinary files can be held.** V7 and v8 held 2.9 percent of the ordinary files in the blind test, and the structured inspection held 4.8 percent.
 * **The live site is a demo.** It runs one process on a free plan, sleeps when nobody uses it, and is meant for synthetic files.
 * **Large files take time.** The hosted image needed 2.9 seconds in the middle case for a file of 1 MB on 0.15 CPU, with one user.
-* **The enterprise version has open points.** No outside key service, cloud account, mail provider or identity provider has been tested. There was no 24 hour test. See [status](docs/enterprise/STATE.md).
+* **The organization services have open points.** No outside key service, cloud account, mail provider or identity provider has been tested. There was no 24 hour test. See [status](docs/enterprise/STATE.md).
 
 ## Who built what
 
@@ -345,8 +346,10 @@ The lock files fix the exact versions, and the Python lock files also contain th
 | Detection | [Detection](docs/detection-spec.md), [policies](docs/policy-spec.md), [canary tokens](docs/canary-tokens.md), [cryptography](docs/cryptographic-spec.md) |
 | Transfer and audit | [Transfers](docs/transfer-spec.md), [audit](docs/audit-spec.md), [authentication](docs/authentication.md), [staging agent](docs/staging-spec.md), [visitor mode](docs/visitor-mode.md) |
 | Work with the project | [Developer guide](docs/developer-guide.md), [testing](docs/testing.md), [scanners](docs/ci-security-scanning.md), [frontend](docs/frontend.md), [deployment](docs/deployment.md), [demo](docs/demo-runbook.md) |
-| Evidence for the course | [Evaluation](docs/security-evaluation.md), [verification records](docs/evidence/README.md), [requirements](docs/requirements.md), [references](docs/research.md) |
+| Records of the academic release | [Evaluation](docs/security-evaluation.md), [verification records](docs/evidence/README.md), [requirements](docs/requirements.md), [references](docs/research.md) |
 | Enterprise | [Status](docs/enterprise/STATE.md), [results](docs/enterprise/RESULTS.md), [roadmap](docs/enterprise/ROADMAP.md), [operations](docs/enterprise/OPERATIONS.md) |
+
+The technical report and the records in `docs/evidence` describe the academic release. They do not describe the present code.
 
 ## License
 

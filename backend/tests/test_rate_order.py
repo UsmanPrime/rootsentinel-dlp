@@ -141,7 +141,9 @@ def spend(call, times):
             call()
 
 
-def test_strangers_at_one_tenant_do_not_stop_the_logins_of_another(shared):
+def test_strangers_at_one_tenant_do_not_stop_the_logins_of_another(shared, monkeypatch):
+    # Counts start again each minute. Every call here counts in the same minute, so the limit cannot reset halfway.
+    monkeypatch.setattr(SharedRateLimiter, "_window", lambda self, s: 2)
     limiter = shared()
     for number in range(3):
         spend(lambda: limiter.admit_peer(f"203.0.113.{number}", "tenant-one"), 90)

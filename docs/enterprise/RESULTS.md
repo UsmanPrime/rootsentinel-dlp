@@ -100,7 +100,7 @@ The 34 enterprise cases, the 79 cases of the first evaluation and the 24 cases o
 
 The highest memory use was 153 MiB. The first start took about 42 seconds.
 
-**Limits.** This is the image of the academic gateway, built from the enterprise branch. It says nothing about several users at once, about v7, v8 or the tenant service. The database was local and outside the CPU limit, and there was no TLS and no internet link. All files were ordinary text and the protected set was small. The rate limit for transfers was raised for the test. The run stopped once because the computer had little free memory, and continued without repeating a sample. A processor share of this laptop is not the same as one at a hosting company.
+**Limits.** This is the image of the gateway, built from the enterprise branch before it was merged into `main`. The live site builds its image from the same `Dockerfile`. It says nothing about several users at once, about v7, v8 or the tenant service. The database was local and outside the CPU limit, and there was no TLS and no internet link. All files were ordinary text and the protected set was small. The rate limit for transfers was raised for the test. The run stopped once because the computer had little free memory, and continued without repeating a sample. A processor share of this laptop is not the same as one at a hosting company.
 
 **Hostile files.** On 27 December 2026 the inspection of v7, v8 and structured v2 took at most 4.3 seconds and 36 MB for files that were built to be slow. A complete v8 scan of the worst file took 12 seconds on a laptop, because the steps of v1 to v6 come first.
 
